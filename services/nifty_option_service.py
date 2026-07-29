@@ -168,18 +168,32 @@ class NiftyOptionService:
         end: datetime,
         interval: str = "5minute",
     ) -> list[dict]:
-        """Fetch Nifty 50 spot (cash) candles for signal generation."""
+        """
+        Fetch Nifty 50 spot (cash) candles for signal generation.
+
+        Like ``get_option_candles``, the request is paged into market-hours chunks
+        (see ``_chunk_windows``) so that fine-grained intervals over a full session
+        are fetched in full rather than being truncated to Breeze's per-request row
+        cap. Without this, a 1-second full-day request (~22.5k rows) silently comes
+        back as only the ~1000-row tail near the close, so the early-session data
+        (e.g. the 9:15–9:30 opening range) is missing and no signals fire.
+        """
 
         def _fetch() -> list[dict]:
-            resp = self.breeze.get_historical_data_v2(
-                interval=interval,
-                from_date=start,
-                to_date=end,
-                stock_code="NIFTY",
-                exchange_code="NSE",
-                product_type="cash",
-            )
-            return resp.get("Success") or []
+            merged: dict[str, dict] = {}
+            for chunk_start, chunk_end in self._chunk_windows(start, end, interval):
+                resp = self.breeze.get_historical_data_v2(
+                    interval=interval,
+                    from_date=chunk_start,
+                    to_date=chunk_end,
+                    stock_code="NIFTY",
+                    exchange_code="NSE",
+                    product_type="cash",
+                )
+                for candle in resp.get("Success") or []:
+                    # De-dupe on the candle timestamp in case chunk edges overlap.
+                    merged[candle["datetime"]] = candle
+            return [merged[k] for k in sorted(merged)]
 
         return self.cache.get_or_fetch(
             _fetch,
