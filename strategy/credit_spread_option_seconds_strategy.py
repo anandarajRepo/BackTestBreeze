@@ -188,17 +188,18 @@ class CreditSpreadOptionSecondsStrategy:
         spot_candles: list[dict],
         leg_prices: dict[str, pd.Series],
         atm_strike: int,
-    ) -> CreditSpreadTradeResult | None:
+    ) -> tuple[CreditSpreadTradeResult | None, str]:
         """
         Run the credit spread on a single trading day.
 
         ``leg_prices`` maps a leg key to its close-price Series:
             "PE_SELL", "PE_BUY"  (bull put legs)
             "CE_SELL", "CE_BUY"  (bear call legs)
-        Returns the single completed trade for the day, or None.
+        Returns ``(trade, "")`` for the single completed trade, or
+        ``(None, reason)`` explaining why no trade was taken.
         """
         if not spot_candles:
-            return None
+            return None, "no spot candles"
 
         spot = pd.DataFrame(spot_candles)
         spot["datetime"] = pd.to_datetime(spot["datetime"])
@@ -213,18 +214,24 @@ class CreditSpreadOptionSecondsStrategy:
         or_df   = spot[or_mask]
         post_df = spot[~or_mask]
         if or_df.empty or post_df.empty:
-            return None
+            return None, "insufficient spot data for the opening range"
 
         or_high = float(or_df["high"].max())
         or_low  = float(or_df["low"].min())
 
-        # Forward-fill each leg's price onto the post-OR spot timeline so the two
-        # legs are always priced together at every monitoring timestamp.
+        # Forward-fill each *available* leg's price onto the post-OR spot timeline
+        # so the two legs of a spread are always priced together at every
+        # monitoring timestamp. A leg with no traded candles (common for the
+        # deep-OTM protective strikes) is simply left out of ``legs`` rather than
+        # skipping the whole day: in TREND mode all four legs are fetched but only
+        # the side that actually breaks out is traded, so a missing leg on the
+        # *other* side must not veto an otherwise valid trade.
         post_index = post_df["datetime"]
         legs: dict[str, pd.Series] = {}
+        empty_legs = sorted(key for key, s in leg_prices.items() if s.empty)
         for key, series in leg_prices.items():
             if series.empty:
-                return None
+                continue
             legs[key] = series.reindex(post_index, method="ffill")
 
         # Strike geometry for both possible spreads.
@@ -243,6 +250,10 @@ class CreditSpreadOptionSecondsStrategy:
         entry_dt: datetime | None = None
         spot_at_entry = 0.0
 
+        # Diagnostics for the no-trade case.
+        breakout_seen = False   # an OR breakout (or forced-side entry) fired
+        fill_failed   = False   # a signal fired but the spread was never fillable
+
         def _open_position(sig: str, i: int, spot_close: float) -> bool:
             """Try to open the spread for signal ``sig`` at post-OR index ``i``."""
             nonlocal in_position, direction, sell_leg, buy_leg
@@ -255,6 +266,10 @@ class CreditSpreadOptionSecondsStrategy:
             else:  # BEAR_CALL
                 s_leg, b_leg = "CE_SELL", "CE_BUY"
                 s_strike, b_strike = bear_call_sell, bear_call_buy
+
+            # Both legs of this side must have traded data to price the spread.
+            if s_leg not in legs or b_leg not in legs:
+                return False
 
             s = float(legs[s_leg].iloc[i])
             b = float(legs[b_leg].iloc[i])
@@ -319,7 +334,7 @@ class CreditSpreadOptionSecondsStrategy:
                         entry_dt, dt, sell_entry, buy_entry, sell_now, buy_now,
                         net_credit, exit_value, breakeven,
                         spot_at_entry, close, exit_reason, duration,
-                    )
+                    ), ""
                 continue
 
             # ── Entry logic (no re-entry once a position has been taken) ──
@@ -341,7 +356,9 @@ class CreditSpreadOptionSecondsStrategy:
             if signal is None:
                 continue
 
-            _open_position(signal, i, close)
+            breakout_seen = True
+            if not _open_position(signal, i, close):
+                fill_failed = True
 
         # Force square-off at end of day's data if still open.
         if in_position and entry_dt is not None:
@@ -358,9 +375,18 @@ class CreditSpreadOptionSecondsStrategy:
                 entry_dt, dt, sell_entry, buy_entry, sell_now, buy_now,
                 net_credit, exit_value, breakeven,
                 spot_at_entry, close, "SQUARE_OFF", duration,
-            )
+            ), ""
 
-        return None
+        # No trade — explain why so a blank day is actionable rather than opaque.
+        if not breakout_seen:
+            reason = "no opening-range breakout"
+        elif empty_legs:
+            reason = f"breakout fired but no option data for {', '.join(empty_legs)}"
+        elif fill_failed:
+            reason = "breakout fired but net credit ≤ 0 at every fill attempt"
+        else:
+            reason = "no trade"
+        return None, reason
 
     def _build_trade(
         self,
@@ -519,7 +545,7 @@ class CreditSpreadOptionSecondsStrategy:
                 candles = self._fetch_leg(strike, opt, expiry, from_dt, to_dt)
                 leg_prices[key] = _price_series(candles)
 
-            trade = self._run_day(day, expiry, spot_candles, leg_prices, atm)
+            trade, reason = self._run_day(day, expiry, spot_candles, leg_prices, atm)
             if trade is not None:
                 result.trades.append(trade)
                 pnl_sign = "+" if trade.pnl >= 0 else ""
@@ -527,7 +553,7 @@ class CreditSpreadOptionSecondsStrategy:
                       f"  credit {trade.net_credit:.2f}"
                       f"  pnl {pnl_sign}{trade.pnl:.2f}  ({trade.exit_reason})")
             else:
-                print(f"      no signal / no trade")
+                print(f"      no trade — {reason}")
         except Exception as exc:
             print(f"      [error] {exc}")
 
