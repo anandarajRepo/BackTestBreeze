@@ -68,8 +68,8 @@ print("Session Generated Successfully\n")
 
 # ── Configuration ─────────────────────────────────────────────────────────────
 
-START_DATE        = "01-Jan-2026"   # format: DD-Mon-YYYY
-END_DATE          = "16-Jun-2026"   # format: DD-Mon-YYYY
+START_DATE        = "01-Jul-2026"   # format: DD-Mon-YYYY
+END_DATE          = "28-Jul-2026"   # format: DD-Mon-YYYY
 
 # Length of the opening range, in minutes from 9:15. In "TREND" mode this window
 # selects the spread side (breakout above → bull put, breakdown below → bear
@@ -119,7 +119,7 @@ PRINT_RESAMPLED   = False
 
 # When True, candle data is served ONLY from the local cache — no Breeze API
 # calls are made. Any day whose data is not already cached is skipped.
-CACHE_ONLY        = True
+CACHE_ONLY        = False
 
 # NSE market holidays for 2026. When a Tuesday weekly expiry falls on one of
 # these dates, the expiry is rolled back to the previous trading day.
