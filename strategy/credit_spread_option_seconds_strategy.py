@@ -129,6 +129,7 @@ class CreditSpreadOptionSecondsStrategy:
         start_date: str = "",
         end_date: str = "",
         interval: str = "1second",
+        spot_interval: str = "1minute",
         resample_seconds: int = 5,
         print_resampled: bool = False,
         cache_only: bool = False,
@@ -169,7 +170,18 @@ class CreditSpreadOptionSecondsStrategy:
         self.lots            = lots
         self.start_date      = datetime.strptime(start_date, "%d-%b-%Y").date()
         self.end_date        = datetime.strptime(end_date,   "%d-%b-%Y").date()
+        # ``interval`` is the fetch granularity for the option legs (kept at
+        # 1-second for fine-grained combined-P&L monitoring). ``spot_interval`` is
+        # the SEPARATE granularity for the Nifty *spot* series that drives the
+        # opening-range breakout signal. Breeze's 1-second history for the NSE
+        # cash index is unreliable — it frequently returns only a late/partial
+        # slice of the session — so the opening range (09:15–09:30) is often
+        # missing entirely and no breakout can ever fire. The 1-minute cash feed
+        # (the same one ``get_nifty_open`` reads) reliably covers the full
+        # session, so the spot signal defaults to 1-minute while the option legs
+        # stay at 1-second.
         self.interval        = interval
+        self.spot_interval   = spot_interval
         self.resample_seconds = resample_seconds
         self.print_resampled = print_resampled
         self.cache_only      = cache_only
@@ -394,7 +406,19 @@ class CreditSpreadOptionSecondsStrategy:
 
         # No trade — explain why so a blank day is actionable rather than opaque.
         if not breakout_seen:
-            reason = "no opening-range breakout"
+            # Surface the opening-range bounds and the spot range actually seen
+            # after the OR so a persistent "no breakout" run is diagnosable: a
+            # post-OR span that never escapes [or_low, or_high] usually means the
+            # spot feed is partial/flat rather than a genuinely rangebound day.
+            post_high = float(post_df["high"].max())
+            post_low  = float(post_df["low"].min())
+            span_start = post_df["datetime"].iloc[0]
+            span_end   = post_df["datetime"].iloc[-1]
+            reason = (
+                f"no opening-range breakout — OR [{or_low:.2f}, {or_high:.2f}], "
+                f"post-OR spot [{post_low:.2f}, {post_high:.2f}] over "
+                f"{span_start:%H:%M}–{span_end:%H:%M} ({len(post_df)} candles)"
+            )
         elif empty_legs:
             reason = f"breakout fired but no option data for {', '.join(empty_legs)}"
         elif fill_failed:
@@ -487,7 +511,8 @@ class CreditSpreadOptionSecondsStrategy:
         print(f"\n{'='*70}")
         print(f"  NIFTY CREDIT SPREAD — WEEKLY EXPIRY BACKTEST")
         print(f"  Period    : {self.start_date}  →  {self.end_date}")
-        print(f"  Fetch TF  : {self.interval}  |  Effective TF: {effective_tf}")
+        print(f"  Fetch TF  : {self.interval}  |  Effective TF: {effective_tf}"
+              f"  |  Spot signal TF: {self.spot_interval}")
         print(f"  Mode      : {self.direction_mode}  |  OR window: {self.or_minutes}min"
               f"  |  Short OTM: {self.short_otm_distance}  |  Width: {self.spread_width}")
         print(f"  Exits     : Target {self.profit_target_pct:.0f}% credit"
@@ -550,9 +575,12 @@ class CreditSpreadOptionSecondsStrategy:
 
         try:
             spot_candles = self.nifty_service.get_nifty_spot_candles(
-                start=from_dt, end=to_dt, interval=self.interval,
+                start=from_dt, end=to_dt, interval=self.spot_interval,
             )
-            if self.resample_seconds > 1:
+            # Only resample the spot series when it was fetched at a sub-second/
+            # 1-second granularity; a 1-minute (or coarser) spot feed is already
+            # coarser than the resample target and is used as-is.
+            if self.spot_interval == "1second" and self.resample_seconds > 1:
                 spot_candles = resample_candles(spot_candles, self.resample_seconds)
 
             leg_prices: dict[str, pd.Series] = {}
