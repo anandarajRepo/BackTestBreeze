@@ -107,8 +107,18 @@ BREAKEVEN_EXIT_ENABLED = True
 LOT_SIZE          = 75
 LOTS              = 1
 
-# Always fetch raw 1-second bars from Breeze; resampling is done locally.
+# Always fetch raw 1-second bars for the OPTION legs from Breeze; resampling is
+# done locally.
 INTERVAL          = "1second"
+
+# Timeframe for the Nifty SPOT series that drives the opening-range breakout
+# signal. This is deliberately separate from INTERVAL: Breeze's 1-second history
+# for the NSE cash index is unreliable and often returns only a late/partial
+# slice of the session, so the 09:15–09:30 opening range is missing and no
+# breakout can ever fire (every day prints "no opening-range breakout"). The
+# 1-minute cash feed reliably covers the full session, so the spot signal uses
+# 1-minute bars while the option legs stay at 1-second.
+SPOT_INTERVAL     = "1minute"
 
 # Candle size (in seconds) used for the strategy.
 # Set to 1 to use raw 1-second bars without any resampling.
@@ -161,6 +171,7 @@ if __name__ == "__main__":
         start_date=START_DATE,
         end_date=END_DATE,
         interval=INTERVAL,
+        spot_interval=SPOT_INTERVAL,
         resample_seconds=RESAMPLE_SECONDS,
         print_resampled=PRINT_RESAMPLED,
         cache_only=CACHE_ONLY,
