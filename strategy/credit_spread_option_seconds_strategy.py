@@ -207,14 +207,29 @@ class CreditSpreadOptionSecondsStrategy:
             spot[col] = spot[col].astype(float)
         spot = spot.sort_values("datetime").reset_index(drop=True)
 
-        session_open = datetime.combine(day, time(9, 15))
+        # The opening range is intended to be the first ``or_minutes`` of the
+        # session (from 09:15). Anchor it to the *first actually-available* spot
+        # candle rather than a hardcoded 09:15, so a day whose feed starts a
+        # little late (a partial/late feed, or a missing leading 1-second bar)
+        # still builds a valid opening range instead of being vetoed outright.
+        first_dt = spot["datetime"].iloc[0].to_pydatetime()
+        session_open = max(datetime.combine(day, time(9, 15)), first_dt)
         or_end       = session_open + timedelta(minutes=self.or_minutes)
 
         or_mask = spot["datetime"] < or_end
         or_df   = spot[or_mask]
         post_df = spot[~or_mask]
-        if or_df.empty or post_df.empty:
-            return None, "insufficient spot data for the opening range"
+        if or_df.empty:
+            # Should not happen once anchored to the first candle, but guard
+            # against a degenerate single-timestamp feed.
+            return None, "no spot data for the opening range"
+        if post_df.empty:
+            # Every available candle fell inside the opening-range window, so
+            # there is no post-OR data to trade against.
+            return None, (
+                f"insufficient spot data after the {self.or_minutes}min "
+                "opening range"
+            )
 
         or_high = float(or_df["high"].max())
         or_low  = float(or_df["low"].min())
