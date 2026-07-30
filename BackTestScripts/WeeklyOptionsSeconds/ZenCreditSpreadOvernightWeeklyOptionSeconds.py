@@ -57,7 +57,7 @@ print("Session Generated Successfully\n")
 
 # ── Configuration ─────────────────────────────────────────────────────────────
 
-START_DATE = "01-Jul-2026"   # format: DD-Mon-YYYY
+START_DATE = "01-Jan-2026"   # format: DD-Mon-YYYY
 END_DATE   = "28-Jul-2026"   # format: DD-Mon-YYYY
 
 # Mid-session window (IST) in which a signal may open the position, matching the
@@ -84,10 +84,10 @@ SHORT_THRESHOLD      = 0.2
 REQUIRE_BOTH_ALPHAS  = True
 
 # Profit target as a % of the collected net credit.
-PROFIT_TARGET_PCT = 50.0
+PROFIT_TARGET_PCT = 100.0
 # Stop-loss as a multiple of the collected net credit (transparent proxy for the
 # published margin-based stop).
-STOP_LOSS_MULT    = 2.0
+STOP_LOSS_MULT    = 1.25
 
 # Nifty lot size and number of lots traded per leg.
 LOT_SIZE = 75
@@ -108,11 +108,11 @@ SPOT_INTERVAL = "1minute"
 RESAMPLE_SECONDS = 5
 
 # Time on the EXPIRY day at which any still-open position is squared off.
-EXPIRY_SQUARE_OFF = time(15, 25)
+EXPIRY_SQUARE_OFF = time(15, 15)
 
 # When True, candle data is served ONLY from the local cache — no Breeze API
 # calls. Any week whose data is not already cached is skipped.
-CACHE_ONLY = False
+CACHE_ONLY = True
 
 # NSE market holidays for 2026. When a Tuesday weekly expiry falls on one of
 # these dates, the expiry is rolled back to the previous trading day.
