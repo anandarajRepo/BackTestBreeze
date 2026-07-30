@@ -130,6 +130,10 @@ class ZenCreditSpreadOvernightStrategy:
         long_threshold: float = 0.8,
         short_threshold: float = 0.2,
         require_both_alphas: bool = True,
+        trend_gate_enabled: bool = False,
+        trend_lookback_days: int = 20,
+        trend_ema_days: int = 20,
+        trend_buffer_pct: float = 0.0,
         profit_target_pct: float = 50.0,
         stop_loss_mult: float = 2.0,
         trailing_stop_enabled: bool = False,
@@ -164,6 +168,22 @@ class ZenCreditSpreadOvernightStrategy:
         self.short_threshold = short_threshold
         # When False, only alpha1 is required (single-factor variant).
         self.require_both_alphas = require_both_alphas
+        # Higher-timeframe trend gate. The dual-alpha signal is a short-horizon
+        # momentum rank and whipsaws at trend inflections, opening credit spreads
+        # AGAINST the medium-term trend (e.g. selling puts into a downtrend) that
+        # then get run over. When enabled, a BULL_PUT is only allowed while spot
+        # is above a daily-EMA trend reference and a BEAR_CALL only while below
+        # it, so the entry aligns with the medium-term trend. The reference is an
+        # EMA of daily closes over ``trend_ema_days``, seeded with
+        # ``trend_lookback_days`` of extra history fetched before the week and
+        # shifted one day (each day uses the EMA through the PRIOR completed daily
+        # bar, so there is no intraday look-ahead). ``trend_buffer_pct`` requires
+        # spot to clear the reference by a margin (% of the reference) before the
+        # trade is allowed, keeping the gate from firing on marginal chop.
+        self.trend_gate_enabled  = trend_gate_enabled
+        self.trend_lookback_days = trend_lookback_days
+        self.trend_ema_days      = trend_ema_days
+        self.trend_buffer_pct    = trend_buffer_pct
         # Profit target as a % of the collected credit; stop-loss as a multiple
         # of the collected credit (a transparent proxy for the margin-based SL).
         self.profit_target_pct = profit_target_pct
@@ -201,15 +221,72 @@ class ZenCreditSpreadOvernightStrategy:
     def quantity(self) -> int:
         return self.lot_size * self.lots
 
+    # ── Trend reference ────────────────────────────────────────────────────────
+
+    def _build_trend_reference(
+        self, win_start: date, expiry: date,
+    ) -> dict[date, float]:
+        """
+        Build a per-trading-day daily-EMA trend reference for the trend gate.
+
+        Fetches daily Nifty spot closes from ``trend_lookback_days`` calendar days
+        before the week's start through the expiry, computes an EMA over
+        ``trend_ema_days`` daily bars, and shifts it forward one bar so that each
+        day's reference is the EMA of closes through the PRIOR completed session
+        (no intraday look-ahead). Returns a ``{trading_date: ema_value}`` map;
+        days without enough history are simply absent (the gate no-ops for them).
+
+        Any fetch/parse failure degrades gracefully to an empty map, which leaves
+        the signal ungated for the week rather than breaking the backtest.
+        """
+        # Extra calendar padding so the EMA has ``trend_ema_days`` seed bars even
+        # across weekends/holidays before ``win_start``.
+        pad_days = self.trend_lookback_days + self.trend_ema_days * 2 + 10
+        start = win_start - timedelta(days=pad_days)
+        from_dt = datetime(start.year, start.month, start.day, 9, 15, 0)
+        to_dt   = datetime(expiry.year, expiry.month, expiry.day, 15, 30, 0)
+
+        try:
+            daily = self.nifty_service.get_nifty_spot_candles(
+                start=from_dt, end=to_dt, interval="1day",
+            )
+        except Exception as exc:
+            print(f"    [warn] trend reference fetch failed, gate off this week: {exc}")
+            return {}
+
+        if not daily:
+            return {}
+
+        df = pd.DataFrame(daily)
+        df["datetime"] = pd.to_datetime(df["datetime"])
+        df["close"] = df["close"].astype(float)
+        df = df.sort_values("datetime").drop_duplicates("datetime", keep="last")
+        df["day"] = df["datetime"].dt.date
+
+        # One row per trading day (last close of the day), then EMA over days.
+        daily_close = df.groupby("day")["close"].last()
+        ema = daily_close.ewm(span=self.trend_ema_days, adjust=False).mean()
+        # Shift forward one day: day D's reference uses closes through D-1.
+        ema_prior = ema.shift(1)
+        return {d: float(v) for d, v in ema_prior.items() if pd.notna(v)}
+
     # ── Signal construction ────────────────────────────────────────────────────
 
-    def _build_signals(self, spot_candles: list[dict]) -> pd.DataFrame:
+    def _build_signals(
+        self,
+        spot_candles: list[dict],
+        trend_ref_by_day: dict[date, float] | None = None,
+    ) -> pd.DataFrame:
         """
         Build the dual-alpha signal over a concatenated series of intraday spot
         bars spanning the whole expiry week.
 
         Returns a DataFrame indexed by datetime with columns:
             close, alpha1, alpha2, signal ("BULL_PUT" | "BEAR_CALL" | None)
+
+        When the trend gate is enabled, ``trend_ref_by_day`` maps each trading
+        date to its (prior-day) daily-EMA trend reference; a BULL_PUT is kept
+        only if spot is above that reference and a BEAR_CALL only if below it.
 
         Returns are computed on the *sequential* intraday bar order, so the
         overnight gap between one session's close and the next session's open is
@@ -228,6 +305,14 @@ class ZenCreditSpreadOvernightStrategy:
 
         df["day"] = df["datetime"].dt.date
         day_open = df.groupby("day")["open"].transform("first")
+
+        # Higher-timeframe trend reference (per bar, via its trading day). NaN
+        # where the gate is off or no daily history is available for that day —
+        # in which case the gate is a no-op and the signal is left unchanged.
+        if trend_ref_by_day:
+            df["trend_ref"] = df["day"].map(trend_ref_by_day).astype(float)
+        else:
+            df["trend_ref"] = pd.NA
 
         # ``alpha_change_min``-minute return over the sequential bar order.
         chg = df["close"] - df["close"].shift(self.alpha_change_min)
@@ -259,6 +344,17 @@ class ZenCreditSpreadOvernightStrategy:
             else:
                 bull = a1 >= self.long_threshold
                 bear = a1 <= self.short_threshold
+
+            # Higher-timeframe trend gate: only take the credit spread when its
+            # directional bias agrees with the daily trend. A bull put needs spot
+            # above the trend reference (plus buffer); a bear call needs it below
+            # (minus buffer). When no reference is available the gate is skipped.
+            if self.trend_gate_enabled and pd.notna(row.get("trend_ref")):
+                tref = float(row["trend_ref"])
+                margin = self.trend_buffer_pct / 100.0 * tref
+                bull = bull and row["close"] >= tref + margin
+                bear = bear and row["close"] <= tref - margin
+
             if bull:
                 return "BULL_PUT"
             if bear:
@@ -296,6 +392,12 @@ class ZenCreditSpreadOvernightStrategy:
         print(f"  Signal    : {both}  |  chg {self.alpha_change_min}min"
               f"  |  lookbacks {self.alpha1_lookback_min}/{self.alpha2_lookback_min}"
               f"  |  thresholds {self.long_threshold}/{self.short_threshold}")
+        gate = (
+            f"daily-EMA {self.trend_ema_days}d"
+            f" (lookback {self.trend_lookback_days}d, buffer {self.trend_buffer_pct:.2f}%)"
+            if self.trend_gate_enabled else "off"
+        )
+        print(f"  TrendGate : {gate}")
         print(f"  Structure : sell ATM  |  wing {self.wing_distance} pts"
               f"  |  entry window {self.entry_start:%H:%M}–{self.entry_end:%H:%M}")
         trail = (
@@ -346,7 +448,12 @@ class ZenCreditSpreadOvernightStrategy:
             print(f"    [error] spot fetch failed: {exc}")
             return ZenWeekResult(expiry_date=expiry, reason=f"spot fetch failed: {exc}")
 
-        signals = self._build_signals(spot_candles)
+        # ── Higher-timeframe trend reference (daily EMA, no look-ahead) ─────
+        trend_ref_by_day: dict[date, float] = {}
+        if self.trend_gate_enabled:
+            trend_ref_by_day = self._build_trend_reference(win_start, expiry)
+
+        signals = self._build_signals(spot_candles, trend_ref_by_day)
         if signals.empty:
             return ZenWeekResult(expiry_date=expiry, reason="no spot data for the week")
 
@@ -369,8 +476,10 @@ class ZenCreditSpreadOvernightStrategy:
         else:  # BEAR_CALL
             sell_strike, buy_strike, opt = atm, atm + self.wing_distance, "CE"
 
+        tref = trend_ref_by_day.get(entry_dt.date())
+        tref_str = f"  trend {tref:.2f}" if tref is not None else ""
         print(f"    ENTRY {entry_dt:%d-%b %H:%M}  {sig}  spot {entry_spot:.2f}"
-              f"  ATM {atm}  a1={a1:.2f} a2={a2:.2f}  → sell {sell_strike}{opt}"
+              f"  ATM {atm}  a1={a1:.2f} a2={a2:.2f}{tref_str}  → sell {sell_strike}{opt}"
               f" / buy {buy_strike}{opt}")
 
         # ── Fetch both legs from entry through expiry (spans overnight) ─────
