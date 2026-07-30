@@ -89,6 +89,18 @@ PROFIT_TARGET_PCT = 100.0
 # published margin-based stop).
 STOP_LOSS_MULT    = 1.25
 
+# ── Trailing stop-loss (on the combined credit-spread P&L) ─────────────────────
+# A credit spread profits as its value decays, so the trail follows the running
+# PROFIT: the strategy tracks the peak combined P&L since entry and, once that
+# peak reaches TRAILING_STOP_ACTIVATION_PCT % of the collected credit, arms a
+# trailing stop that closes the position if the P&L gives back
+# TRAILING_STOP_PCT % of the credit from that peak. This locks in profit on a
+# spread that has moved favourably but then starts to reverse, before it can
+# reach the fixed stop-loss. Set TRAILING_STOP_ENABLED = False to disable.
+TRAILING_STOP_ENABLED        = True
+TRAILING_STOP_ACTIVATION_PCT = 40.0
+TRAILING_STOP_PCT            = 20.0
+
 # Nifty lot size and number of lots traded per leg.
 LOT_SIZE = 75
 LOTS     = 1
@@ -153,6 +165,9 @@ if __name__ == "__main__":
         require_both_alphas=REQUIRE_BOTH_ALPHAS,
         profit_target_pct=PROFIT_TARGET_PCT,
         stop_loss_mult=STOP_LOSS_MULT,
+        trailing_stop_enabled=TRAILING_STOP_ENABLED,
+        trailing_stop_activation_pct=TRAILING_STOP_ACTIVATION_PCT,
+        trailing_stop_pct=TRAILING_STOP_PCT,
         lot_size=LOT_SIZE,
         lots=LOTS,
         start_date=START_DATE,

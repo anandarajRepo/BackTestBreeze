@@ -41,7 +41,7 @@ class ZenTradeResult:
     spread_width: int         # |sell_strike − buy_strike| (max risk reference)
     quantity: int             # total units (lot_size × lots)
     pnl: float
-    exit_reason: str          # "PROFIT_TARGET" | "STOP_LOSS" | "EXPIRY_SQUARE_OFF"
+    exit_reason: str          # "PROFIT_TARGET" | "STOP_LOSS" | "TRAILING_STOP" | "EXPIRY_SQUARE_OFF"
     breakeven: float          # short_strike ∓ net_credit
     spot_at_entry: float      # Nifty spot when the spread was opened
     spot_at_exit: float       # Nifty spot when the spread was closed

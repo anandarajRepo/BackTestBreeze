@@ -132,6 +132,9 @@ class ZenCreditSpreadOvernightStrategy:
         require_both_alphas: bool = True,
         profit_target_pct: float = 50.0,
         stop_loss_mult: float = 2.0,
+        trailing_stop_enabled: bool = False,
+        trailing_stop_activation_pct: float = 40.0,
+        trailing_stop_pct: float = 20.0,
         lot_size: int = 75,
         lots: int = 1,
         start_date: str = "",
@@ -165,6 +168,21 @@ class ZenCreditSpreadOvernightStrategy:
         # of the collected credit (a transparent proxy for the margin-based SL).
         self.profit_target_pct = profit_target_pct
         self.stop_loss_mult    = stop_loss_mult
+        # Trailing stop-loss on the combined credit-spread P&L. Because a credit
+        # spread profits as its value DECAYS, the trail is applied to the running
+        # profit (not to a raw option price like the long-only strategies): the
+        # strategy tracks the PEAK combined P&L reached since entry and, once that
+        # peak has climbed to ``trailing_stop_activation_pct`` % of the collected
+        # credit, arms a trailing stop that closes the position if the P&L gives
+        # back ``trailing_stop_pct`` % of the credit from that peak. Both are
+        # expressed as a % of the net credit (like ``profit_target_pct``) so the
+        # trail scales with each week's collected premium. The activation gate
+        # keeps the trail from firing on early noise; once armed it only ratchets
+        # up (the exit level follows the peak and never loosens). Set
+        # ``trailing_stop_enabled=False`` to disable.
+        self.trailing_stop_enabled        = trailing_stop_enabled
+        self.trailing_stop_activation_pct = trailing_stop_activation_pct
+        self.trailing_stop_pct            = trailing_stop_pct
         self.lot_size = lot_size
         self.lots     = lots
         self.start_date = datetime.strptime(start_date, "%d-%b-%Y").date()
@@ -280,8 +298,14 @@ class ZenCreditSpreadOvernightStrategy:
               f"  |  thresholds {self.long_threshold}/{self.short_threshold}")
         print(f"  Structure : sell ATM  |  wing {self.wing_distance} pts"
               f"  |  entry window {self.entry_start:%H:%M}–{self.entry_end:%H:%M}")
+        trail = (
+            f"arm {self.trailing_stop_activation_pct:.0f}% / give-back "
+            f"{self.trailing_stop_pct:.0f}% credit"
+            if self.trailing_stop_enabled else "off"
+        )
         print(f"  Exits     : Target {self.profit_target_pct:.0f}% credit"
               f"  |  SL {self.stop_loss_mult:.1f}× credit"
+              f"  |  Trail {trail}"
               f"  |  expiry square-off {self.expiry_square_off:%H:%M}")
         print(f"  Lot size  : {self.lot_size} × {self.lots} lot(s) = {self.quantity} units")
         print(f"  Expiries found: {len(expiries)}")
@@ -442,11 +466,22 @@ class ZenCreditSpreadOvernightStrategy:
         )
         profit_target = self.profit_target_pct / 100.0 * net_credit * self.quantity
         stop_loss     = self.stop_loss_mult * net_credit * self.quantity
+        # Trailing-stop thresholds in currency (both scale with the collected
+        # credit). ``trail_arm_level`` is the peak profit that must be reached
+        # before the trail arms; ``trail_giveback`` is how much of that peak may
+        # be surrendered before the position is closed.
+        trail_arm_level = (
+            self.trailing_stop_activation_pct / 100.0 * net_credit * self.quantity
+        )
+        trail_giveback  = self.trailing_stop_pct / 100.0 * net_credit * self.quantity
 
         # Spot close series for exit-time spot reporting (ffill onto the leg idx).
         spot_close = signals["close"].reindex(idx, method="ffill")
 
         square_off_dt = datetime.combine(expiry, self.expiry_square_off)
+
+        peak_pnl    = 0.0     # highest combined P&L seen since entry (starts flat)
+        trail_armed = False   # set once peak_pnl reaches trail_arm_level
 
         exit_i = len(idx) - 1
         exit_reason = "EXPIRY_SQUARE_OFF"
@@ -463,8 +498,31 @@ class ZenCreditSpreadOvernightStrategy:
 
             exit_value = sell_now - buy_now
             pnl = (net_credit - exit_value) * self.quantity
+
+            # Track the running peak profit and arm the trail once it clears the
+            # activation level (the peak only ratchets up, so the trail tightens
+            # but never loosens).
+            if pnl > peak_pnl:
+                peak_pnl = pnl
+            if (
+                self.trailing_stop_enabled
+                and not trail_armed
+                and peak_pnl >= trail_arm_level
+            ):
+                trail_armed = True
+
             if pnl >= profit_target:
                 exit_i, exit_reason = i, "PROFIT_TARGET"
+                break
+            # Trailing stop: once armed, close if the P&L gives back
+            # ``trail_giveback`` from its peak (checked before the hard stop so a
+            # profit-locking exit is reported as TRAILING_STOP rather than a loss).
+            if (
+                trail_armed
+                and self.trailing_stop_pct > 0
+                and pnl <= peak_pnl - trail_giveback
+            ):
+                exit_i, exit_reason = i, "TRAILING_STOP"
                 break
             if pnl <= -stop_loss:
                 exit_i, exit_reason = i, "STOP_LOSS"
