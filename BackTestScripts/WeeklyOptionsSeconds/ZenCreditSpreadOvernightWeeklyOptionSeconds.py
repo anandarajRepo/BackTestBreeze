@@ -83,6 +83,21 @@ SHORT_THRESHOLD      = 0.2
 # When False, only alpha1 is required (single-factor variant for experimentation).
 REQUIRE_BOTH_ALPHAS  = True
 
+# ── Higher-timeframe trend gate ────────────────────────────────────────────────
+# The dual-alpha signal is a SHORT-horizon momentum rank, so at trend inflections
+# it whipsaws and opens credit spreads AGAINST the medium-term trend (e.g. selling
+# puts into a decline) that then get run over to the hard stop. When enabled, this
+# gate only allows a BULL_PUT while spot is above a daily-EMA trend reference and a
+# BEAR_CALL only while below it, aligning each entry with the medium-term trend.
+TREND_GATE_ENABLED   = True
+# Extra history (calendar days before the week) fetched to seed the EMA.
+TREND_LOOKBACK_DAYS  = 20
+# EMA span (in daily bars) for the trend reference.
+TREND_EMA_DAYS       = 20
+# Require spot to clear the reference by this % of it before a trade is allowed
+# (0.0 = gate on the raw EMA cross; raise it to demand a clearer trend).
+TREND_BUFFER_PCT     = 0.0
+
 # Profit target as a % of the collected net credit.
 PROFIT_TARGET_PCT = 100.0
 # Stop-loss as a multiple of the collected net credit (transparent proxy for the
@@ -163,6 +178,10 @@ if __name__ == "__main__":
         long_threshold=LONG_THRESHOLD,
         short_threshold=SHORT_THRESHOLD,
         require_both_alphas=REQUIRE_BOTH_ALPHAS,
+        trend_gate_enabled=TREND_GATE_ENABLED,
+        trend_lookback_days=TREND_LOOKBACK_DAYS,
+        trend_ema_days=TREND_EMA_DAYS,
+        trend_buffer_pct=TREND_BUFFER_PCT,
         profit_target_pct=PROFIT_TARGET_PCT,
         stop_loss_mult=STOP_LOSS_MULT,
         trailing_stop_enabled=TRAILING_STOP_ENABLED,
