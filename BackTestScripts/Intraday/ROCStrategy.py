@@ -158,6 +158,7 @@ INTERVAL          = "1minute"  # 1minute, 1second
 ROC_PERIOD         = 3    # lookback candles for ROC: (close[i] - close[i-N]) / close[i-N] * 100
 ROC_BUY_THRESHOLD  = 0.5   # BUY when ROC crosses above +this %
 ROC_SELL_THRESHOLD = 0.5   # SELL when ROC crosses below -this %
+ENTRY_TIME         = "14:30"  # no entries before this time
 ENTRY_CUTOFF_TIME  = "15:00"  # no fresh entries after this time (still exit by close)
 # A crossover requires the PREVIOUS candle's ROC to be inside the threshold band
 # and the current candle's ROC to be beyond it — merely being above/below the
@@ -281,17 +282,20 @@ def _find_roc_signal(
     buy_threshold: float = ROC_BUY_THRESHOLD,
     sell_threshold: float = ROC_SELL_THRESHOLD,
     entry_cutoff: str = ENTRY_CUTOFF_TIME,
+    entry_start: str = ENTRY_TIME,
 ) -> Optional[ROCSignal]:
     """
-    Scan the day's candles for the first ROC threshold crossover.
+    Scan the day's candles for the first ROC threshold crossover in the entry window.
 
     BUY : ROC[i-1] <= +buy_threshold  and ROC[i] > +buy_threshold
     SELL: ROC[i-1] >= -sell_threshold and ROC[i] < -sell_threshold
 
-    Entries are only taken up to *entry_cutoff* (HH:MM); positions found later
-    are ignored so every trade can be closed the same day.
+    Entries are only taken from *entry_start* to *entry_cutoff* (HH:MM, both
+    inclusive). Earlier crossovers are skipped; later ones are ignored so every
+    trade can be closed the same day.
     """
     roc = _compute_roc_series(day_candles, period)
+    start_h, start_m = (int(x) for x in entry_start.split(":"))
     cutoff_h, cutoff_m = (int(x) for x in entry_cutoff.split(":"))
 
     for i in range(period + 1, len(day_candles)):
@@ -300,6 +304,8 @@ def _find_roc_signal(
             continue
 
         dt = datetime.fromisoformat(day_candles[i]["datetime"])
+        if (dt.hour, dt.minute) < (start_h, start_m):
+            continue
         if (dt.hour, dt.minute) > (cutoff_h, cutoff_m):
             return None
 
@@ -753,7 +759,7 @@ def print_final_report(results: list[PortfolioTradeResult]) -> None:
     print(f"  ROC period: {ROC_PERIOD} candles  |  Buy > +{ROC_BUY_THRESHOLD}%  |  "
           f"Sell < -{ROC_SELL_THRESHOLD}%")
     print(f"  SL: {STOP_LOSS_PCT}%  |  RR: 1:{RISK_REWARD_RATIO}  |  "
-          f"Entry cutoff: {ENTRY_CUTOFF_TIME}")
+          f"Entry window: {ENTRY_TIME}-{ENTRY_CUTOFF_TIME}")
     print(f"  Max trades/day: {MAX_DAILY_TRADES}  |  Capital/trade: Rs.{CAPITAL_PER_STOCK:,}")
     print(f"{'='*72}\n")
 
