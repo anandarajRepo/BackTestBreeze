@@ -12,9 +12,12 @@ future data leaks into the pre-market filters):
        a. Compute ROC% = (close[i] - close[i - ROC_PERIOD]) / close[i - ROC_PERIOD] * 100
           on each stock's intraday closes (first ROC value available after
           ROC_PERIOD candles of warmup — no signals before then).
-       b. Scan for a threshold crossover: ROC crossing above +ROC_BUY_THRESHOLD
-          → BUY, ROC crossing below -ROC_SELL_THRESHOLD → SELL. Entry is the
-          close of the crossover candle.
+       b. Scan for a threshold crossover. Entry is the close of the crossover
+          candle. Direction depends on ENABLE_REVERSAL_ENTRY:
+            True  (reversal) : ROC crossing below -ROC_BUY_THRESHOLD → BUY,
+                               ROC crossing above +ROC_SELL_THRESHOLD → SELL.
+            False (momentum) : ROC crossing above +ROC_BUY_THRESHOLD → BUY,
+                               ROC crossing below -ROC_SELL_THRESHOLD → SELL.
        c. Collect signal candidates and rank them by momentum rank.
        d. Accept the first MAX_DAILY_TRADES unique stocks that signalled;
           ignore subsequent signals for stocks already traded that day.
@@ -156,8 +159,14 @@ INTERVAL          = "1second"  # 1minute, 1second
 # ── ROC Signal Configuration ──────────────────────────────────────────────────
 
 ROC_PERIOD         = 3    # lookback candles for ROC: (close[i] - close[i-N]) / close[i-N] * 100
-ROC_BUY_THRESHOLD  = 1.5   # BUY when ROC crosses above +this %
-ROC_SELL_THRESHOLD = 1.5   # SELL when ROC crosses below -this %
+# Master toggle for the entry direction.
+#   True  : reversal (new) — BUY on a fall to -ROC_BUY_THRESHOLD,
+#                            SELL on a rise to +ROC_SELL_THRESHOLD
+#   False : momentum (old) — BUY on a rise to +ROC_BUY_THRESHOLD,
+#                            SELL on a fall to -ROC_SELL_THRESHOLD
+ENABLE_REVERSAL_ENTRY = True
+ROC_BUY_THRESHOLD  = 1.5   # BUY trigger %, keep positive (the flag sets the sign)
+ROC_SELL_THRESHOLD = 1.5   # SELL trigger %, keep positive (the flag sets the sign)
 ENTRY_TIME         = "09:20"  # no entries before this time
 ENTRY_CUTOFF_TIME  = "15:10"  # no fresh entries after this time (still exit by close)
 # A crossover requires the PREVIOUS candle's ROC to be inside the threshold band
@@ -283,12 +292,17 @@ def _find_roc_signal(
     sell_threshold: float = ROC_SELL_THRESHOLD,
     entry_cutoff: str = ENTRY_CUTOFF_TIME,
     entry_start: str = ENTRY_TIME,
+    reversal: bool = ENABLE_REVERSAL_ENTRY,
 ) -> Optional[ROCSignal]:
     """
     Scan the day's candles for the first ROC threshold crossover in the entry window.
 
-    BUY : ROC[i-1] <= +buy_threshold  and ROC[i] > +buy_threshold
-    SELL: ROC[i-1] >= -sell_threshold and ROC[i] < -sell_threshold
+    reversal=True:
+      BUY : ROC[i-1] >= -buy_threshold  and ROC[i] < -buy_threshold
+      SELL: ROC[i-1] <= +sell_threshold and ROC[i] > +sell_threshold
+    reversal=False:
+      BUY : ROC[i-1] <= +buy_threshold  and ROC[i] > +buy_threshold
+      SELL: ROC[i-1] >= -sell_threshold and ROC[i] < -sell_threshold
 
     Entries are only taken from *entry_start* to *entry_cutoff* (HH:MM, both
     inclusive). Earlier crossovers are skipped; later ones are ignored so every
@@ -309,9 +323,16 @@ def _find_roc_signal(
         if (dt.hour, dt.minute) > (cutoff_h, cutoff_m):
             return None
 
-        if prev <= buy_threshold < curr:
+        if reversal:
+            is_buy  = prev >= -buy_threshold > curr
+            is_sell = prev <= sell_threshold < curr
+        else:
+            is_buy  = prev <= buy_threshold < curr
+            is_sell = prev >= -sell_threshold > curr
+
+        if is_buy:
             direction = ROCSignalDirection.BUY
-        elif prev >= -sell_threshold > curr:
+        elif is_sell:
             direction = ROCSignalDirection.SELL
         else:
             continue
@@ -756,8 +777,14 @@ def print_final_report(results: list[PortfolioTradeResult]) -> None:
     print("  PORTFOLIO ROC BACKTEST — FINAL REPORT")
     print(f"  Period    : {START_DATE}  →  {END_DATE}")
     print(f"  Universe  : {len(SYMBOLS)} symbols  →  Top {TOP_N_STOCKS} by momentum")
-    print(f"  ROC period: {ROC_PERIOD} candles  |  Buy > +{ROC_BUY_THRESHOLD}%  |  "
-          f"Sell < -{ROC_SELL_THRESHOLD}%")
+    if ENABLE_REVERSAL_ENTRY:
+        mode, buy_rule, sell_rule = ("reversal", f"< -{ROC_BUY_THRESHOLD}%",
+                                     f"> +{ROC_SELL_THRESHOLD}%")
+    else:
+        mode, buy_rule, sell_rule = ("momentum", f"> +{ROC_BUY_THRESHOLD}%",
+                                     f"< -{ROC_SELL_THRESHOLD}%")
+    print(f"  Entry mode: {mode}")
+    print(f"  ROC period: {ROC_PERIOD} candles  |  Buy {buy_rule}  |  Sell {sell_rule}")
     print(f"  SL: {STOP_LOSS_PCT}%  |  RR: 1:{RISK_REWARD_RATIO}  |  "
           f"Entry window: {ENTRY_TIME}-{ENTRY_CUTOFF_TIME}")
     print(f"  Max trades/day: {MAX_DAILY_TRADES}  |  Capital/trade: Rs.{CAPITAL_PER_STOCK:,}")
