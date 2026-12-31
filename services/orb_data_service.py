@@ -3,14 +3,30 @@ Intraday data service for Open Range Breakout backtest via Breeze API.
 """
 
 from collections import defaultdict
-from datetime import datetime, timedelta
+from datetime import date, datetime, time, timedelta
+from time import monotonic, sleep
 
 from breeze_connect import BreezeConnect
 
+from services.candle_cache import CandleCache
+from services.nifty_option_service import NiftyOptionService
+
+
+class BreezeRateLimitError(RuntimeError):
+    """Breeze kept rejecting requests for exceeding its call limit."""
+
 
 class ORBDataService:
-    def __init__(self, breeze: BreezeConnect):
+    # Breeze allows about 100 calls a minute; space requests to stay under it.
+    _MIN_REQUEST_GAP_SECONDS = 0.65
+    _MAX_ATTEMPTS = 3
+    _RETRY_WAIT_SECONDS = 2
+    _RATE_LIMIT_WAIT_SECONDS = 60
+
+    def __init__(self, breeze: BreezeConnect, cache: CandleCache | None = None):
         self.breeze = breeze
+        self.cache = cache if cache is not None else CandleCache()
+        self._last_request = 0.0
 
     def get_intraday_candles(
         self,
@@ -20,37 +36,92 @@ class ORBDataService:
         end_date: str,
         interval: str = "1second",
     ) -> list[dict]:
-        """Fetch minute-level candles for the given date range.
+        """Return intraday candles for the given date range.
 
-        Breeze caps get_historical_data_v2 responses at 1000 records —
-        under three trading days of 1-minute candles — so the range is
-        fetched one calendar day at a time and concatenated.
+        Breeze caps get_historical_data_v2 responses at about 1000 records, so
+        each day's session (9:15-15:30) is paged into chunks under that cap.
+        Each completed past day is cached on disk, so an interrupted download
+        resumes where it stopped.
         """
         from_dt = datetime.strptime(start_date, "%d-%b-%Y %H:%M:%S")
         to_dt   = datetime.strptime(end_date,   "%d-%b-%Y %H:%M:%S")
 
         candles: list[dict] = []
-        day = from_dt
-        while day.date() <= to_dt.date():
-            chunk_from = max(day.replace(hour=0, minute=0, second=0), from_dt)
-            chunk_to   = min(day.replace(hour=23, minute=59, second=59), to_dt)
-
-            resp = self.breeze.get_historical_data_v2(
-                interval=interval,
-                from_date=chunk_from,
-                to_date=chunk_to,
-                stock_code=stock_code,
-                exchange_code=exchange_code,
-                product_type="cash",
-            )
-            # Empty days (weekends/holidays) are expected; skip silently.
-            candles.extend(resp.get("Success") or [])
+        day = from_dt.date()
+        while day <= to_dt.date():
+            if day.weekday() < 5 or from_dt.date() == to_dt.date():
+                candles.extend(
+                    c for c in self._get_day(stock_code, exchange_code, day, interval)
+                    if from_dt <= datetime.fromisoformat(c["datetime"]) <= to_dt
+                )
             day += timedelta(days=1)
 
         if not candles:
             raise ValueError(f"No intraday data returned for {stock_code} "
                              f"between {start_date} and {end_date}")
         return candles
+
+    def _get_day(
+        self, stock_code: str, exchange_code: str, day: date, interval: str
+    ) -> list[dict]:
+        """One full session, from the cache when possible."""
+
+        def _fetch() -> list[dict]:
+            merged: dict[str, dict] = {}
+            windows = NiftyOptionService._chunk_windows(
+                datetime.combine(day, time.min), datetime.combine(day, time.max), interval
+            )
+            for chunk_start, chunk_end in windows:
+                for candle in self._request(
+                    interval=interval,
+                    from_date=chunk_start,
+                    to_date=chunk_end,
+                    stock_code=stock_code,
+                    exchange_code=exchange_code,
+                    product_type="cash",
+                ):
+                    merged[candle["datetime"]] = candle
+            return [merged[k] for k in sorted(merged)]
+
+        # Today's session may still be in progress, so never cache it.
+        if day >= date.today():
+            return _fetch()
+        return self.cache.get_or_fetch(
+            _fetch,
+            stock_code=stock_code,
+            exchange_code=exchange_code,
+            product_type="cash",
+            interval=interval,
+            day=day,
+        )
+
+    def _request(self, **params) -> list[dict]:
+        """One throttled API call. Raises on errors so partial days are never cached."""
+        for attempt in range(1, self._MAX_ATTEMPTS + 1):
+            wait = self._last_request + self._MIN_REQUEST_GAP_SECONDS - monotonic()
+            if wait > 0:
+                sleep(wait)
+            self._last_request = monotonic()
+
+            try:
+                resp = self.breeze.get_historical_data_v2(**params)
+                error, status = resp.get("Error"), resp.get("Status")
+            except Exception as exc:  # network failure or a non-JSON reply
+                resp, error, status = {}, str(exc), None
+
+            if status == 200 and not error:
+                return resp.get("Success") or []
+            if "no data" in str(error).lower():
+                return []
+            limited = status == 429 or "limit" in str(error).lower()
+            if attempt < self._MAX_ATTEMPTS:
+                sleep(self._RATE_LIMIT_WAIT_SECONDS if limited else self._RETRY_WAIT_SECONDS)
+
+        message = (f"Breeze request failed for {params['stock_code']} "
+                   f"from {params['from_date']}: {error} (status {status})")
+        if limited:
+            raise BreezeRateLimitError(message)
+        raise RuntimeError(message)
 
     @staticmethod
     def group_by_date(candles: list[dict]) -> dict:
