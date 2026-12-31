@@ -76,7 +76,10 @@ class CandleCache:
         if not self.enabled or not candles:
             return
         df = pd.DataFrame(candles)
-        df.to_parquet(self._path(key), index=False)
+        # Write then rename, so an interrupted run can't leave a corrupt file.
+        path = self._path(key)
+        df.to_parquet(path + ".tmp", index=False)
+        os.replace(path + ".tmp", path)
 
     def get_or_fetch(self, fetch_fn, *, cache_only: bool = False, **params) -> list[dict] | None:
         """

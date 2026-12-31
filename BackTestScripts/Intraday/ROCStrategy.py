@@ -41,7 +41,7 @@ from dotenv import load_dotenv
 
 from models.roc_models import ROCSignal, ROCSignalDirection
 from services.momentum_service import MomentumScore, MomentumScoringService
-from services.orb_data_service import ORBDataService
+from services.orb_data_service import BreezeRateLimitError, ORBDataService
 from services.trend_direction_service import TrendAnalysis, TrendDirectionService
 from strategy.orb_strategy import run_premarket_trend_analysis
 
@@ -217,6 +217,8 @@ NIFTY50_EXCHANGE     = "NSE"
 ANALYZE_NIFTY50      = True          # set False to skip index analysis
 
 REPORT_CSV = "roc_portfolio_report.csv"
+
+FETCH_ERRORS: list[str] = []  # stock-days left out because their data failed to load
 
 # ── Data Models ───────────────────────────────────────────────────────────────
 
@@ -551,8 +553,11 @@ def run_portfolio_roc_backtest(
                 stock_code, exchange_code, start_date, end_date, INTERVAL
             )
             stock_candles[stock_code] = ORBDataService.group_by_date(candles)
+        except BreezeRateLimitError:
+            raise  # stop here rather than report results with missing data
         except Exception as exc:
             print(f"  {stock_code:<12} — ERROR: {exc}")
+            FETCH_ERRORS.append(f"{stock_code} {start_date.split()[0]}")
 
     if not stock_candles:
         print("  No data fetched. Aborting.")
@@ -927,4 +932,7 @@ if __name__ == "__main__" or True:
     if not all_results:
         print("No trades executed across the backtest window.")
     print_final_report(all_results)
+    if FETCH_ERRORS:
+        print(f"  WARNING: {len(FETCH_ERRORS)} stock-day(s) had no data and are "
+              f"not in these results: {', '.join(FETCH_ERRORS)}\n")
     save_csv(all_results, REPORT_CSV)
