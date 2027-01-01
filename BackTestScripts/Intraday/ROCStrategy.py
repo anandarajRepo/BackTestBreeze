@@ -40,6 +40,12 @@ from breeze_connect import BreezeConnect
 from dotenv import load_dotenv
 
 from models.roc_models import ROCSignal, ROCSignalDirection
+from resources.resource_loader import (
+    load_all_stocks,
+    load_futures_contracts,
+    load_indices,
+    load_stocks,
+)
 from services.momentum_service import MomentumScore, MomentumScoringService
 from services.nifty_option_service import NiftyOptionService
 from services.orb_data_service import BreezeRateLimitError, ORBDataService
@@ -59,94 +65,32 @@ print("Session Generated Successfully\n")
 
 # ── Universe ──────────────────────────────────────────────────────────────────
 
-SYMBOLS = [
-    # Oil & Gas — PSU Upstream
-    "NSE:ONGC-EQ",
-    "NSE:OILIND-EQ",
-    "NSE:GAIL-EQ",
+# Choose what to backtest from the resources folder:
+#   UNIVERSE = "stocks"  → stock lists from resources/stocks.json
+#   UNIVERSE = "indices" → index definitions from resources/indices.json
+#   UNIVERSE = "futures" → scrips listed in resources/futures_contracts.json
+#                          (signals and PnL still use cash-market prices and
+#                          CAPITAL_PER_STOCK sizing, not futures lot sizes)
+# STOCK_GROUP narrows "stocks" to a single group (e.g. "banking", "it");
+# leave it as None to run every group.
 
-    # Renewables — Structural Beneficiaries
-    "NSE:ADAGRE-EQ",
-    "NSE:TATPOW-EQ",
-    "NSE:CESC-EQ",
+UNIVERSE    = "stocks"   # "stocks" | "indices" | "futures"
+STOCK_GROUP = None       # e.g. "banking"; None = all groups
 
-    # City Gas / LNG Distribution
-    "NSE:INDGAS-EQ",
-    "NSE:MAHGAS-EQ",
-    "NSE:GUJGA-EQ",
-    "NSE:PETLNG-EQ",
 
-    # Defence
-    "NSE:HINAER-EQ",
-    "NSE:BHAELE-EQ",
-    "NSE:MAZDOC-EQ",
-    "NSE:DATPAT-EQ",
+def load_symbols() -> list[str]:
+    if UNIVERSE == "stocks":
+        return load_stocks(STOCK_GROUP) if STOCK_GROUP else load_all_stocks()
+    if UNIVERSE == "indices":
+        return [f"{idx.exchange}:{idx.breeze_code}" for idx in load_indices().values()]
+    if UNIVERSE == "futures":
+        return [f"NSE:{scrip}" for scrip in load_futures_contracts()]
+    raise ValueError(
+        f"Unknown UNIVERSE '{UNIVERSE}'. Use 'stocks', 'indices' or 'futures'."
+    )
 
-    # Sugar - Ethanol
-    "NSE:EIDPAR-EQ",
-    "NSE:BALCHI-EQ",
-    "NSE:TRIENG-EQ",
 
-    # Pharmaceuticals
-    "NSE:SUNPHA-EQ",
-    "NSE:DIVLAB-EQ",
-    "NSE:CIPLA-EQ",
-
-    # Petroleum (Oil Marketing Companies)
-    "NSE:INDOIL-EQ",
-    "NSE:BHAPET-EQ",
-    "NSE:HINPET-EQ",
-
-    # Airlines
-    "NSE:INDPAI-EQ",
-
-    # Paints
-    "NSE:ASIPAI-EQ",
-    "NSE:BERPAI-EQ",
-    "NSE:KANNER-EQ",
-
-    # Tyres
-    "NSE:CEAT-EQ",
-    "NSE:MRFTYR-EQ",
-    "NSE:APOTYR-EQ",
-    "NSE:JKTYRE-EQ",
-    "NSE:BALIND-EQ",
-
-    # Autos (Nifty Auto)
-    "NSE:MARUTI-EQ",
-    "NSE:MAHMAH-EQ",
-    "NSE:BAAUTO-EQ",
-    "NSE:EICMOT-EQ",
-    "NSE:TVSMOT-EQ",
-
-    # Jewellery
-    "NSE:TITIND-EQ",
-    "NSE:KALJEW-EQ",
-    "NSE:PCJEW-EQ",
-    "NSE:PNGADG-EQ",
-    "NSE:THAJEW-EQ",
-    "NSE:SENGOL-EQ",
-    "NSE:SKYGOL-EQ",
-    "NSE:GOLINT-EQ",
-
-    # IT
-    "NSE:INFTEC-EQ",
-    "NSE:TCS-EQ",
-    "NSE:HCLTEC-EQ",
-    "NSE:WIPRO-EQ",
-    "NSE:TECMAH-EQ",
-
-    # Banking
-    "NSE:HDFBAN-EQ",
-    "NSE:ICIBAN-EQ",
-    "NSE:AXIBAN-EQ",
-    "NSE:KOTMAH-EQ",
-    "NSE:STABAN-EQ",
-
-    # Favourite Stocks
-    "NSE:STETEC-EQ",
-    "NSE:AXIIT-EQ",
-]
+SYMBOLS = load_symbols()
 
 # ── Strategy Configuration ────────────────────────────────────────────────────
 
@@ -815,7 +759,9 @@ def print_final_report(results: list[PortfolioTradeResult]) -> None:
     print(f"\n{'='*72}")
     print("  PORTFOLIO ROC BACKTEST — FINAL REPORT")
     print(f"  Period    : {START_DATE}  →  {END_DATE}")
-    print(f"  Universe  : {len(SYMBOLS)} symbols  →  Top {TOP_N_STOCKS} by momentum")
+    group_label = f" ({STOCK_GROUP})" if UNIVERSE == "stocks" and STOCK_GROUP else ""
+    print(f"  Universe  : {UNIVERSE}{group_label}, {len(SYMBOLS)} symbols  "
+          f"→  Top {TOP_N_STOCKS} by momentum")
     if ENABLE_REVERSAL_ENTRY:
         mode, buy_rule, sell_rule = ("reversal", f"< -{ROC_BUY_THRESHOLD}%",
                                      f"> +{ROC_SELL_THRESHOLD}%")
