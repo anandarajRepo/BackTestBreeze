@@ -152,7 +152,13 @@ SYMBOLS = [
 
 CAPITAL_PER_STOCK = 100_000  # Rs. allocated per trade; qty = floor(capital / entry)
 STOP_LOSS_PCT     = 1.5
-RISK_REWARD_RATIO = 2.0
+# Toggle for the fixed profit target derived from RISK_REWARD_RATIO.
+#   True  : exit at a target of RISK_REWARD_RATIO x the stop-loss distance
+#   False : no target — exit only on stop-loss or market close
+# Only applies when ENABLE_PARTIAL_BOOKING is False; partial booking uses its
+# own trigger and trailing stop instead of a fixed target.
+ENABLE_RISK_REWARD = True
+RISK_REWARD_RATIO  = 2.0
 START_DATE        = "01-Dec-2026 9:15:00"
 END_DATE          = "30-Dec-2026 15:29:59"
 INTERVAL          = "1minute"  # 1minute, 1second
@@ -252,7 +258,7 @@ class PortfolioTradeResult:
     direction:       ROCSignalDirection
     roc_value:       float
     entry_price:     float
-    target:          float
+    target:          Optional[float]  # None when ENABLE_RISK_REWARD is False
     stop_loss:       float
     exit_price:      float
     exit_reason:     str
@@ -376,23 +382,26 @@ def _compute_levels(
     direction: ROCSignalDirection,
     entry: float,
     stop_loss_pct: float,
-    risk_reward_ratio: float,
-) -> tuple[float, float]:
+    risk_reward_ratio: Optional[float],
+) -> tuple[Optional[float], float]:
+    """Return (target, stop_loss); target is None if *risk_reward_ratio* is None."""
     if direction == ROCSignalDirection.BUY:
         stop_loss = round(entry * (1 - stop_loss_pct / 100), 2)
         risk      = entry - stop_loss
-        target    = round(entry + risk * risk_reward_ratio, 2)
+        target    = (None if risk_reward_ratio is None
+                     else round(entry + risk * risk_reward_ratio, 2))
     else:
         stop_loss = round(entry * (1 + stop_loss_pct / 100), 2)
         risk      = stop_loss - entry
-        target    = round(entry - risk * risk_reward_ratio, 2)
+        target    = (None if risk_reward_ratio is None
+                     else round(entry - risk * risk_reward_ratio, 2))
     return target, stop_loss
 
 
 def _simulate_exit(
     direction: ROCSignalDirection,
     entry: float,
-    target: float,
+    target: Optional[float],
     stop_loss: float,
     post_signal_candles: list[dict],
 ) -> tuple[float, str]:
@@ -402,12 +411,12 @@ def _simulate_exit(
         if direction == ROCSignalDirection.BUY:
             if low <= stop_loss:
                 return stop_loss, "stop_loss"
-            if high >= target:
+            if target is not None and high >= target:
                 return target, "target"
         else:
             if high >= stop_loss:
                 return stop_loss, "stop_loss"
-            if low <= target:
+            if target is not None and low <= target:
                 return target, "target"
     return float(post_signal_candles[-1]["close"]), "close"
 
@@ -684,7 +693,8 @@ def run_portfolio_roc_backtest(
             entry_idx   = signal.signal_idx
 
             target, stop_loss = _compute_levels(
-                signal.direction, entry_price, STOP_LOSS_PCT, RISK_REWARD_RATIO
+                signal.direction, entry_price, STOP_LOSS_PCT,
+                RISK_REWARD_RATIO if ENABLE_RISK_REWARD else None,
             )
 
             # Fixed-capital position sizing: Rs. CAPITAL_PER_STOCK per trade
@@ -812,7 +822,8 @@ def print_final_report(results: list[PortfolioTradeResult]) -> None:
                                      f"< -{ROC_SELL_THRESHOLD}%")
     print(f"  Entry mode: {mode}")
     print(f"  ROC period: {ROC_PERIOD} candles  |  Buy {buy_rule}  |  Sell {sell_rule}")
-    print(f"  SL: {STOP_LOSS_PCT}%  |  RR: 1:{RISK_REWARD_RATIO}  |  "
+    rr_label = f"1:{RISK_REWARD_RATIO}" if ENABLE_RISK_REWARD else "off"
+    print(f"  SL: {STOP_LOSS_PCT}%  |  RR: {rr_label}  |  "
           f"Entry window: {ENTRY_TIME}-{ENTRY_CUTOFF_TIME}")
     print(f"  Max trades/day: {MAX_DAILY_TRADES}  |  Capital/trade: Rs.{CAPITAL_PER_STOCK:,}")
     print(f"{'='*72}\n")
