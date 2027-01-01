@@ -139,6 +139,8 @@ ROC_PERIOD         = 3    # lookback candles for ROC: (close[i] - close[i-N]) / 
 #   False : momentum (old) — BUY on a rise to +ROC_BUY_THRESHOLD,
 #                            SELL on a fall to -ROC_SELL_THRESHOLD
 ENABLE_REVERSAL_ENTRY = True
+# For Indices THRESHOLD = 1
+# For Stocks THRESHOLD = 3
 ROC_BUY_THRESHOLD  = 3   # BUY trigger %, keep positive (the flag sets the sign)
 ROC_SELL_THRESHOLD = 3   # SELL trigger %, keep positive (the flag sets the sign)
 ENTRY_TIME         = "09:20"  # no entries before this time
