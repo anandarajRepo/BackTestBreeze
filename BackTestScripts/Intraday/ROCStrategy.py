@@ -159,13 +159,14 @@ STOP_LOSS_PCT     = 1.5
 # own trigger and trailing stop instead of a fixed target.
 ENABLE_RISK_REWARD = True
 RISK_REWARD_RATIO  = 2.0
-START_DATE        = "01-Dec-2026 9:15:00"
+START_DATE        = "01-Jan-2026 9:15:00"
 END_DATE          = "30-Dec-2026 15:29:59"
 INTERVAL          = "1minute"  # 1minute, 1second
 
 # NSE market holidays for 2026 — no data exists for these dates, so the backtest
 # skips them. Add other years here before backtesting them.
 MARKET_HOLIDAYS = {
+    date(2026, 1, 15),   # Election – Maharashtra  (Thursday)
     date(2026, 1, 26),   # Republic Day            (Monday)
     date(2026, 3, 3),    # Holi                    (Tuesday)
     date(2026, 3, 26),   # Shri Ram Navami         (Thursday)
@@ -178,6 +179,7 @@ MARKET_HOLIDAYS = {
     date(2026, 8, 15),   # Independence Day        (Saturday)
     date(2026, 9, 14),   # Ganesh Chaturthi        (Monday)
     date(2026, 10, 2),   # Mahatma Gandhi Jayanti  (Friday)
+    date(2026, 10, 20),  # Dussehra                (Tuesday)
     date(2026, 11, 8),   # Diwali Laxmi Pujan      (Sunday)
     date(2026, 11, 10),  # Diwali Balipratipada    (Tuesday)
     date(2026, 11, 24),  # Guru Nanak Jayanti      (Tuesday)
@@ -203,7 +205,7 @@ ENTRY_CUTOFF_TIME  = "15:10"  # no fresh entries after this time (still exit by 
 
 # ── Partial Profit Booking / Trailing Stop ────────────────────────────────────
 
-ENABLE_PARTIAL_BOOKING   = True
+ENABLE_PARTIAL_BOOKING   = False
 PARTIAL_BOOK_TRIGGER_PCT = 1.0   # book partial once price moves 1% in favour of entry
 PARTIAL_BOOK_FRACTION    = 0.5   # book 50% of the position at the trigger
 TRAILING_STOP_PCT        = 1.0   # trail the remaining 50% by this % off the peak
