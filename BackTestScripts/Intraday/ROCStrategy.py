@@ -153,8 +153,8 @@ CAPITAL_PER_STOCK = 100_000  # Rs. allocated per trade; qty = floor(capital / en
 STOP_LOSS_PCT     = 1.5
 RISK_REWARD_RATIO = 2.0
 START_DATE        = "01-Dec-2026 9:15:00"
-END_DATE          = "20-Dec-2026 15:29:59"
-INTERVAL          = "1second"  # 1minute, 1second
+END_DATE          = "30-Dec-2026 15:29:59"
+INTERVAL          = "1minute"  # 1minute, 1second
 
 # ── ROC Signal Configuration ──────────────────────────────────────────────────
 
@@ -165,8 +165,8 @@ ROC_PERIOD         = 3    # lookback candles for ROC: (close[i] - close[i-N]) / 
 #   False : momentum (old) — BUY on a rise to +ROC_BUY_THRESHOLD,
 #                            SELL on a fall to -ROC_SELL_THRESHOLD
 ENABLE_REVERSAL_ENTRY = True
-ROC_BUY_THRESHOLD  = 1.5   # BUY trigger %, keep positive (the flag sets the sign)
-ROC_SELL_THRESHOLD = 1.5   # SELL trigger %, keep positive (the flag sets the sign)
+ROC_BUY_THRESHOLD  = 3   # BUY trigger %, keep positive (the flag sets the sign)
+ROC_SELL_THRESHOLD = 3   # SELL trigger %, keep positive (the flag sets the sign)
 ENTRY_TIME         = "09:20"  # no entries before this time
 ENTRY_CUTOFF_TIME  = "15:10"  # no fresh entries after this time (still exit by close)
 # A crossover requires the PREVIOUS candle's ROC to be inside the threshold band
