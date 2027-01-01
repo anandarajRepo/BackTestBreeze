@@ -41,6 +41,7 @@ from dotenv import load_dotenv
 
 from models.roc_models import ROCSignal, ROCSignalDirection
 from services.momentum_service import MomentumScore, MomentumScoringService
+from services.nifty_option_service import NiftyOptionService
 from services.orb_data_service import BreezeRateLimitError, ORBDataService
 from services.trend_direction_service import TrendAnalysis, TrendDirectionService
 from strategy.orb_strategy import run_premarket_trend_analysis
@@ -155,6 +156,27 @@ RISK_REWARD_RATIO = 2.0
 START_DATE        = "01-Dec-2026 9:15:00"
 END_DATE          = "30-Dec-2026 15:29:59"
 INTERVAL          = "1minute"  # 1minute, 1second
+
+# NSE market holidays for 2026 — no data exists for these dates, so the backtest
+# skips them. Add other years here before backtesting them.
+MARKET_HOLIDAYS = {
+    date(2026, 1, 26),   # Republic Day            (Monday)
+    date(2026, 3, 3),    # Holi                    (Tuesday)
+    date(2026, 3, 26),   # Shri Ram Navami         (Thursday)
+    date(2026, 3, 31),   # Shri Mahavir Jayanti    (Tuesday)
+    date(2026, 4, 3),    # Good Friday             (Friday)
+    date(2026, 4, 14),   # Dr. Ambedkar Jayanti    (Tuesday)
+    date(2026, 5, 1),    # Maharashtra Day         (Friday)
+    date(2026, 5, 28),   # Bakri Id (Eid-al-Adha)  (Thursday)
+    date(2026, 6, 26),   # Moharram                (Friday)
+    date(2026, 8, 15),   # Independence Day        (Saturday)
+    date(2026, 9, 14),   # Ganesh Chaturthi        (Monday)
+    date(2026, 10, 2),   # Mahatma Gandhi Jayanti  (Friday)
+    date(2026, 11, 8),   # Diwali Laxmi Pujan      (Sunday)
+    date(2026, 11, 10),  # Diwali Balipratipada    (Tuesday)
+    date(2026, 11, 24),  # Guru Nanak Jayanti      (Tuesday)
+    date(2026, 12, 25),  # Christmas               (Friday)
+}
 
 # ── ROC Signal Configuration ──────────────────────────────────────────────────
 
@@ -875,7 +897,8 @@ if __name__ == "__main__" or True:
         trade_day = current
         current  += timedelta(days=1)
 
-        if trade_day.weekday() >= 5:  # skip Sat/Sun
+        # skip Sat/Sun and market holidays
+        if not NiftyOptionService.is_trading_day(trade_day.date(), MARKET_HOLIDAYS):
             continue
 
         # Use end of the previous calendar day (23:59:59) so the Breeze API does
