@@ -66,8 +66,8 @@ print("Session Generated Successfully\n")
 
 # ── Configuration ─────────────────────────────────────────────────────────────
 
-START_DATE        = "01-Jul-2026"   # format: DD-Mon-YYYY
-END_DATE          = "20-Jul-2026"   # format: DD-Mon-YYYY
+START_DATE        = "01-Oct-2026"   # format: DD-Mon-YYYY
+END_DATE          = "31-Dec-2026"   # format: DD-Mon-YYYY
 
 CAPITAL           = 100_000.0       # capital per contract (used for position sizing)
 ROC_PERIOD        = 12              # lookback period (in bars) for ROC calculation
@@ -90,14 +90,14 @@ ENABLE_REVERSAL_ENTRY = True
 #   "SELL" : SELL entries only
 # A crossover on the disabled side is ignored and the scan carries on, so a
 # later crossover on the enabled side can still be taken that day.
-ENTRY_SIDE = "BOTH"   # "BUY" | "SELL" | "BOTH"
+ENTRY_SIDE = "BUY"   # "BUY" | "SELL" | "BOTH"
 if ENTRY_SIDE not in ("BUY", "SELL", "BOTH"):
     raise ValueError(f"Unknown ENTRY_SIDE '{ENTRY_SIDE}'. Use 'BUY', 'SELL' or 'BOTH'.")
 
 # Entry triggers: the ROC percentage (price change over ROC_PERIOD bars) that
 # has to be crossed. Raise them to demand a stronger move before entering.
-ROC_BUY_THRESHOLD  = 3.0
-ROC_SELL_THRESHOLD = 3.0
+ROC_BUY_THRESHOLD  = 12.0
+ROC_SELL_THRESHOLD = 12.0
 
 # Exit trigger. While in position, the trade is closed when ROC crosses back
 # BELOW ROC_EXIT_THRESHOLD (momentum has faded). 0.0 exits when ROC turns flat/
@@ -105,19 +105,19 @@ ROC_SELL_THRESHOLD = 3.0
 # positive, or below 0 to give the trade more room.
 # Set ROC_EXIT_ENABLED to False to switch this exit off; positions are then
 # closed only by the stops below and the 15:20 square-off.
-ROC_EXIT_ENABLED   = True
+ROC_EXIT_ENABLED   = False
 ROC_EXIT_THRESHOLD = 1.0
 
 # Volume confirmation for entries. The entry bar's volume must be at least
 # VOLUME_FACTOR times the rolling-average volume (over ROC_PERIOD bars) for the
 # ROC crossover signal to be taken. 1.0 = at least average volume; >1.0 demands
 # an above-average ("good") volume surge. Set to 0 to disable the volume filter.
-VOLUME_FACTOR     = 3.0
+VOLUME_FACTOR     = 1.5
 
 # ── Partial Profit Booking / Trailing Stop ────────────────────────────────────
 
 ENABLE_PARTIAL_BOOKING   = True
-PARTIAL_BOOK_TRIGGER_PCT = 1.0   # book partial once price moves 1% in favour of entry
+PARTIAL_BOOK_TRIGGER_PCT = 5.0   # book partial once price moves 1% in favour of entry
 PARTIAL_BOOK_FRACTION    = 0.5   # book 50% of the position at the trigger
 TRAILING_STOP_PCT        = 1.0   # trail the remaining 50% by this % off the peak
 # After the partial is booked the stop on the remaining position is moved to the
@@ -155,7 +155,7 @@ PRINT_RESAMPLED   = False
 # backtest moves on to the next expiry.
 # When False, data is read from cache as usual, and any data not present in the
 # cache is fetched from the Breeze API via a historical-data request.
-CACHE_ONLY        = False
+CACHE_ONLY        = True
 
 # When True, a fresh ATM strike is chosen for EACH trading day from that day's
 # Nifty 9:15 open (weekends and market holidays are skipped automatically), and
