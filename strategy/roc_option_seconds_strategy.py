@@ -11,14 +11,21 @@ independently). A rising ROC means the option's premium is gaining upward
 momentum, so both legs are treated symmetrically — we buy the option whose
 own price is accelerating upward.
 
-Entry rules:
-  CE / PE — buy when ROC crosses ABOVE `roc_buy_threshold` (upward momentum
-            ignites) AND the entry bar's volume is "good".
+Entry rules (each needs the entry bar's volume to be "good"):
+  reversal_entry=False (momentum):
+    BUY  when ROC crosses ABOVE +`roc_buy_threshold`
+    SELL when ROC crosses BELOW -`roc_sell_threshold`
+  reversal_entry=True (reversal):
+    BUY  when ROC crosses BELOW -`roc_buy_threshold`
+    SELL when ROC crosses ABOVE +`roc_sell_threshold`
+
+  `entry_side` ("BUY", "SELL" or "BOTH") limits which of these are taken. A
+  SELL shorts the option; every exit rule below is mirrored for it.
 
   "Good volume" means the entry bar's volume is at least `volume_factor` times
   the rolling-average volume over `roc_period` bars.
 
-Exit rules:
+Exit rules (described for a BUY):
   - ROC reversal: ROC crosses back BELOW `roc_exit_threshold` (momentum fades)
   - Trailing stop-loss (optional, percentage-based)
   - Break-even stop: once price moves `breakeven_trigger_pct` percent above
@@ -157,13 +164,17 @@ def _trade_pnl(
     quantity: int,
     partial_price: float | None,
     partial_qty: int,
+    sign: int = 1,
 ) -> float:
-    """PnL of a long trade, including the booked partial if there was one."""
+    """
+    PnL of a trade, including the booked partial if there was one.
+    `sign` is +1 for a BUY (long) and -1 for a SELL (short).
+    """
     if partial_price is None:
-        return round(quantity * (exit_price - entry), 2)
+        return round(sign * quantity * (exit_price - entry), 2)
     return round(
-        partial_qty * (partial_price - entry)
-        + (quantity - partial_qty) * (exit_price - entry),
+        sign * partial_qty * (partial_price - entry)
+        + sign * (quantity - partial_qty) * (exit_price - entry),
         2,
     )
 
@@ -244,6 +255,9 @@ class ROCOptionStrategy:
         partial_book_fraction: float = 0.5,
         stop_loss_pct: float = 5.0,
         roc_exit_enabled: bool = True,
+        roc_sell_threshold: float | None = None,
+        reversal_entry: bool = False,
+        entry_side: str = "BUY",
     ):
         self.nifty_service    = nifty_service
         self.capital          = capital
@@ -253,6 +267,17 @@ class ROCOptionStrategy:
         # considered ignited. e.g. 1.0 = the option's price is 1% above where it
         # was `roc_period` bars ago.
         self.roc_buy_threshold  = roc_buy_threshold
+        # SELL-side trigger; defaults to the BUY threshold.
+        self.roc_sell_threshold = (
+            roc_buy_threshold if roc_sell_threshold is None else roc_sell_threshold
+        )
+        # Entry direction: True fades the move (reversal), False follows it.
+        self.reversal_entry     = reversal_entry
+        if entry_side not in ("BUY", "SELL", "BOTH"):
+            raise ValueError(
+                f"entry_side must be one of 'BUY', 'SELL', 'BOTH' (got {entry_side!r})"
+            )
+        self.entry_side         = entry_side
         # Exit trigger: while in position, exit when ROC crosses back BELOW this
         # percentage (momentum has faded). e.g. 0.0 exits when ROC turns flat.
         self.roc_exit_threshold = roc_exit_threshold
@@ -309,6 +334,22 @@ class ROCOptionStrategy:
         self.option_side  = side
         self.option_types = ("CE", "PE") if side == "BOTH" else (side,)
 
+    def _entry_signal(self, prev_roc: float, roc: float) -> str | None:
+        """Return "BUY" / "SELL" for a threshold crossover on an enabled side."""
+        buy_thr, sell_thr = self.roc_buy_threshold, self.roc_sell_threshold
+        if self.reversal_entry:
+            is_buy  = prev_roc >= -buy_thr > roc
+            is_sell = prev_roc <= sell_thr < roc
+        else:
+            is_buy  = prev_roc <= buy_thr < roc
+            is_sell = prev_roc >= -sell_thr > roc
+
+        if is_buy and self.entry_side in ("BUY", "BOTH"):
+            return "BUY"
+        if is_sell and self.entry_side in ("SELL", "BOTH"):
+            return "SELL"
+        return None
+
     # ── Core per-symbol backtest ──────────────────────────────────────────────
 
     def _run_symbol(
@@ -336,7 +377,9 @@ class ROCOptionStrategy:
         entry_row     = None
         entry_price   = 0.0
         shares        = 0
-        peak_price    = 0.0   # highest price seen since entry (for trailing stop)
+        direction     = "BUY"
+        sign          = 1     # +1 long (BUY), -1 short (SELL)
+        peak_price    = 0.0   # best price since entry: high for BUY, low for SELL
         breakeven_stop = 0.0
         moved_to_breakeven = False
         # Partial booking state
@@ -367,13 +410,17 @@ class ROCOptionStrategy:
                 exit_price  = price
 
                 # ROC reversal: momentum has faded — ROC crosses back below the
-                # exit threshold.
+                # exit threshold (for a SELL, back above its negative).
                 roc_reversal = (
                     self.roc_exit_enabled
                     and prev_roc is not None
-                    and prev_roc >= self.roc_exit_threshold
-                    and roc < self.roc_exit_threshold
+                    and sign * prev_roc >= self.roc_exit_threshold
+                    and sign * roc < self.roc_exit_threshold
                 )
+                # The candle extremes against and in favour of the position.
+                adverse   = row["low"]  if sign > 0 else row["high"]
+                favour    = row["high"] if sign > 0 else row["low"]
+                best_of   = max if sign > 0 else min
 
                 if self.partial_booking_enabled:
                     # Square-off at 15:20
@@ -382,11 +429,11 @@ class ROCOptionStrategy:
 
                     # Stop is checked before the profit trigger (conservative
                     # intra-candle ordering).
-                    elif row["low"] <= stop_price:
+                    elif sign * (adverse - stop_price) <= 0:
                         exit_price = stop_price
                         if partial_fill is None:
                             exit_reason = "STOP_LOSS"
-                        elif stop_price <= entry_price:
+                        elif sign * (stop_price - entry_price) <= 0:
                             exit_reason = "BREAKEVEN"
                         else:
                             exit_reason = "TRAILING_STOP"
@@ -396,7 +443,7 @@ class ROCOptionStrategy:
                         if (
                             partial_fill is None
                             and partial_qty > 0
-                            and row["high"] >= partial_price
+                            and sign * (favour - partial_price) >= 0
                         ):
                             partial_fill = partial_price
                             stop_price   = entry_price
@@ -408,24 +455,26 @@ class ROCOptionStrategy:
                             and self.trailing_stop_enabled
                             and self.trailing_stop_pct > 0
                         ):
-                            peak_price = max(peak_price, row["high"])
-                            trail      = peak_price * (1 - self.trailing_stop_pct / 100.0)
-                            stop_price = max(stop_price, round(trail, 2))
+                            peak_price = best_of(peak_price, favour)
+                            trail      = peak_price * (1 - sign * self.trailing_stop_pct / 100.0)
+                            stop_price = best_of(stop_price, round(trail, 2))
 
                         if roc_reversal:
                             exit_reason = "ROC_REVERSAL"
 
                 else:
                     # Update the running peak price (used by the trailing stop).
-                    if price > peak_price:
-                        peak_price = price
+                    peak_price = best_of(peak_price, price)
 
                     # Break-even: once price moves the trigger above entry,
                     # ratchet the stop-loss up to the entry price.
                     if (
                         self.breakeven_enabled
                         and not moved_to_breakeven
-                        and price >= entry_price * (1 + self.breakeven_trigger_pct / 100.0)
+                        and sign * (
+                            price
+                            - entry_price * (1 + sign * self.breakeven_trigger_pct / 100.0)
+                        ) >= 0
                     ):
                         breakeven_stop = entry_price
                         moved_to_breakeven = True
@@ -436,16 +485,20 @@ class ROCOptionStrategy:
 
                     # Break-even stop: once armed, exit if price falls back to
                     # the entry price.
-                    elif moved_to_breakeven and price <= breakeven_stop:
+                    elif moved_to_breakeven and sign * (price - breakeven_stop) <= 0:
                         exit_reason = "BREAKEVEN"
 
                     # Trailing stop-loss: exit if price falls `trailing_stop_pct`
-                    # percent below the highest price reached since entry.
+                    # percent below the highest price reached since entry (for a
+                    # SELL, rises that far above the lowest).
                     elif (
                         self.trailing_stop_enabled
                         and self.trailing_stop_pct > 0
                         and peak_price > 0
-                        and price <= peak_price * (1 - self.trailing_stop_pct / 100.0)
+                        and sign * (
+                            price
+                            - peak_price * (1 - sign * self.trailing_stop_pct / 100.0)
+                        ) <= 0
                     ):
                         exit_reason = "TRAILING_STOP"
 
@@ -455,7 +508,7 @@ class ROCOptionStrategy:
                 if exit_reason:
                     duration   = int((dt - entry_row["datetime"]).total_seconds() / 60)
                     pnl        = _trade_pnl(
-                        entry_price, exit_price, shares, partial_fill, partial_qty
+                        entry_price, exit_price, shares, partial_fill, partial_qty, sign
                     )
 
                     trades.append(ROCTradeResult(
@@ -475,15 +528,15 @@ class ROCOptionStrategy:
                         duration_minutes=duration,
                         partial_exit_price=partial_fill,
                         partial_quantity=partial_qty if partial_fill is not None else 0,
+                        direction=direction,
                     ))
 
                     in_position = False
                     entry_row   = None
 
             # ── Entry logic ───────────────────────────────────────────────
-            # Momentum ignition: ROC crosses ABOVE the buy threshold on this bar
-            # (it was at/below the threshold on the previous bar). The entry is
-            # confirmed only with good volume.
+            # ROC crosses an entry threshold on this bar (see _entry_signal).
+            # The entry is confirmed only with good volume.
             if (
                 not in_position
                 and prev_roc is not None
@@ -499,10 +552,12 @@ class ROCOptionStrategy:
                 else:
                     volume_ok = volume >= self.volume_factor * vol_avg
 
-                # Trigger: ROC crossing above the buy threshold.
-                signal = (prev_roc <= self.roc_buy_threshold) and (roc > self.roc_buy_threshold)
+                # Trigger: ROC crossover on an enabled side.
+                signal = self._entry_signal(prev_roc, roc)
 
                 if signal and volume_ok and price > 0:
+                    direction             = signal
+                    sign                  = 1 if signal == "BUY" else -1
                     entry_price           = price
                     alloc_pct             = _capital_allocation_pct(entry_price)
                     allocated_capital     = self.capital * alloc_pct
@@ -512,9 +567,11 @@ class ROCOptionStrategy:
                     peak_price            = entry_price
                     breakeven_stop        = 0.0
                     moved_to_breakeven    = False
-                    stop_price    = round(entry_price * (1 - self.stop_loss_pct / 100.0), 2)
+                    stop_price    = round(
+                        entry_price * (1 - sign * self.stop_loss_pct / 100.0), 2
+                    )
                     partial_price = round(
-                        entry_price * (1 + self.partial_book_trigger_pct / 100.0), 2
+                        entry_price * (1 + sign * self.partial_book_trigger_pct / 100.0), 2
                     )
                     partial_qty   = (
                         int(shares * self.partial_book_fraction)
@@ -532,7 +589,7 @@ class ROCOptionStrategy:
             dt    = last["datetime"]
             duration = int((dt - entry_row["datetime"]).total_seconds() / 60)
             pnl      = _trade_pnl(
-                entry_price, price, shares, partial_fill, partial_qty
+                entry_price, price, shares, partial_fill, partial_qty, sign
             )
 
             trades.append(ROCTradeResult(
@@ -552,6 +609,7 @@ class ROCOptionStrategy:
                 duration_minutes=duration,
                 partial_exit_price=partial_fill,
                 partial_quantity=partial_qty if partial_fill is not None else 0,
+                direction=direction,
             ))
 
         return trades
@@ -601,7 +659,7 @@ class ROCOptionStrategy:
         for t in sorted(trades, key=lambda x: x.entry_time):
             pnl_sign = "+" if t.pnl >= 0 else ""
             print(
-                f"    {t.entry_time.strftime('%d-%b %H:%M:%S')} → "
+                f"    {t.direction:<4} {t.entry_time.strftime('%d-%b %H:%M:%S')} → "
                 f"{t.exit_time.strftime('%d-%b %H:%M:%S')}"
                 f"  entry {t.entry_price:.2f}  exit {t.exit_price:.2f}"
                 f"  qty {t.shares}  pnl {pnl_sign}{t.pnl:.2f}"
@@ -625,6 +683,9 @@ class ROCOptionStrategy:
         exit_label = self.roc_exit_threshold if self.roc_exit_enabled else "OFF"
         print(f"  Capital   : ₹{self.capital:,.0f}  |  ROC period: {self.roc_period}"
               f"  |  Buy thr: {self.roc_buy_threshold}  |  Exit thr: {exit_label}")
+        mode = "reversal" if self.reversal_entry else "momentum"
+        print(f"  Entry mode: {mode}  |  Entry side: {self.entry_side}"
+              f"  |  Sell thr: {self.roc_sell_threshold}")
         side_label = "BOTH (CE + PE)" if self.option_side == "BOTH" else self.option_side
         print(f"  Option leg: {side_label}")
         print(f"  Expiries found: {len(wednesdays)}")
@@ -854,7 +915,7 @@ class ROCOptionStrategy:
             print(f"  {sep}")
 
             header = (
-                f"  {'Symbol':<22} {'Entry':>19} {'Exit':>19}"
+                f"  {'Symbol':<22} {'Side':<4} {'Entry':>19} {'Exit':>19}"
                 f" {'Entry₹':>8} {'Exit₹':>8} {'Qty':>5}"
                 f" {'PnL':>10} {'Reason':<14}"
                 f" {'ROC@in':>8} {'ROC@out':>8} {'Partial':>12}"
@@ -866,6 +927,7 @@ class ROCOptionStrategy:
                 pnl_sign = "+" if t.pnl >= 0 else ""
                 print(
                     f"  {t.symbol:<22}"
+                    f" {t.direction:<4}"
                     f" {t.entry_time.strftime('%d-%b %H:%M'):>19}"
                     f" {t.exit_time.strftime('%d-%b %H:%M'):>19}"
                     f" {t.entry_price:>8.2f}"
