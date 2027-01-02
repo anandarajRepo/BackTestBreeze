@@ -161,7 +161,7 @@ ENTRY_CUTOFF_TIME  = "15:10"  # no fresh entries after this time (still exit by 
 
 # ── Partial Profit Booking / Trailing Stop ────────────────────────────────────
 
-ENABLE_PARTIAL_BOOKING   = False
+ENABLE_PARTIAL_BOOKING   = True
 PARTIAL_BOOK_TRIGGER_PCT = 1.0   # book partial once price moves 1% in favour of entry
 PARTIAL_BOOK_FRACTION    = 0.5   # book 50% of the position at the trigger
 TRAILING_STOP_PCT        = 1.0   # trail the remaining 50% by this % off the peak
