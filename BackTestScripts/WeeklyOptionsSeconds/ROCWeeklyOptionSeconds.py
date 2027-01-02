@@ -15,7 +15,7 @@ Entry:
             ("good volume" = entry bar volume >= VOLUME_FACTOR × rolling-avg volume)
 
 Exit:
-  - ROC reversal (ROC crosses back below ROC_EXIT_THRESHOLD)
+  - ROC reversal (optional; ROC crosses back below ROC_EXIT_THRESHOLD)
   - Trailing stop-loss (optional, percentage-based; see TRAILING_STOP_* config)
   - Break-even stop (optional; see BREAKEVEN_* config)
   - Partial profit booking, then breakeven + trailing stop on the remainder
@@ -82,6 +82,9 @@ ROC_BUY_THRESHOLD = 3.0
 # BELOW ROC_EXIT_THRESHOLD (momentum has faded). 0.0 exits when ROC turns flat/
 # negative; set it above 0 to exit earlier while momentum is still mildly
 # positive, or below 0 to give the trade more room.
+# Set ROC_EXIT_ENABLED to False to switch this exit off; positions are then
+# closed only by the stops below and the 15:20 square-off.
+ROC_EXIT_ENABLED   = True
 ROC_EXIT_THRESHOLD = 1.0
 
 # Volume confirmation for entries. The entry bar's volume must be at least
@@ -173,6 +176,7 @@ if __name__ == "__main__":
         roc_period=ROC_PERIOD,
         roc_buy_threshold=ROC_BUY_THRESHOLD,
         roc_exit_threshold=ROC_EXIT_THRESHOLD,
+        roc_exit_enabled=ROC_EXIT_ENABLED,
         volume_factor=VOLUME_FACTOR,
         start_date=START_DATE,
         end_date=END_DATE,

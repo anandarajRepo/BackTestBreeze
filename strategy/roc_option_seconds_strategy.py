@@ -243,6 +243,7 @@ class ROCOptionStrategy:
         partial_book_trigger_pct: float = 1.0,
         partial_book_fraction: float = 0.5,
         stop_loss_pct: float = 5.0,
+        roc_exit_enabled: bool = True,
     ):
         self.nifty_service    = nifty_service
         self.capital          = capital
@@ -255,6 +256,8 @@ class ROCOptionStrategy:
         # Exit trigger: while in position, exit when ROC crosses back BELOW this
         # percentage (momentum has faded). e.g. 0.0 exits when ROC turns flat.
         self.roc_exit_threshold = roc_exit_threshold
+        # Switch for the ROC reversal exit. When False, the threshold is ignored.
+        self.roc_exit_enabled   = roc_exit_enabled
         # Minimum ratio of the current bar's volume to the rolling average
         # volume required to confirm an entry. 1.0 means the bar must have at
         # least average volume; >1.0 demands an above-average ("good") volume
@@ -366,7 +369,8 @@ class ROCOptionStrategy:
                 # ROC reversal: momentum has faded — ROC crosses back below the
                 # exit threshold.
                 roc_reversal = (
-                    prev_roc is not None
+                    self.roc_exit_enabled
+                    and prev_roc is not None
                     and prev_roc >= self.roc_exit_threshold
                     and roc < self.roc_exit_threshold
                 )
@@ -618,8 +622,9 @@ class ROCOptionStrategy:
         print(f"  NIFTY ROC STRATEGY — WEEKLY EXPIRY BACKTEST")
         print(f"  Period    : {self.start_date}  →  {self.end_date}")
         print(f"  Fetch TF  : {self.interval}  |  Effective TF: {effective_tf}")
+        exit_label = self.roc_exit_threshold if self.roc_exit_enabled else "OFF"
         print(f"  Capital   : ₹{self.capital:,.0f}  |  ROC period: {self.roc_period}"
-              f"  |  Buy thr: {self.roc_buy_threshold}  |  Exit thr: {self.roc_exit_threshold}")
+              f"  |  Buy thr: {self.roc_buy_threshold}  |  Exit thr: {exit_label}")
         side_label = "BOTH (CE + PE)" if self.option_side == "BOTH" else self.option_side
         print(f"  Option leg: {side_label}")
         print(f"  Expiries found: {len(wednesdays)}")
