@@ -70,13 +70,13 @@ START_DATE        = "01-Oct-2026"   # format: DD-Mon-YYYY
 END_DATE          = "31-Dec-2026"   # format: DD-Mon-YYYY
 
 CAPITAL           = 100_000.0       # capital per contract (used for position sizing)
-ROC_PERIOD        = 12              # lookback period (in bars) for ROC calculation
+ROC_PERIOD        = 18              # lookback period (in bars) for ROC calculation
 
 # Option leg toggle. Restrict the backtest to a single option side:
 #   "CE"   → test only CALL options
 #   "PE"   → test only PUT options
 #   "BOTH" → test both legs (default)
-OPTION_SIDE       = "PE"
+OPTION_SIDE       = "BOTH"
 
 # Master toggle for the entry direction.
 #   True  : reversal — BUY on a fall to -ROC_BUY_THRESHOLD,
@@ -96,8 +96,8 @@ if ENTRY_SIDE not in ("BUY", "SELL", "BOTH"):
 
 # Entry triggers: the ROC percentage (price change over ROC_PERIOD bars) that
 # has to be crossed. Raise them to demand a stronger move before entering.
-ROC_BUY_THRESHOLD  = 12.0
-ROC_SELL_THRESHOLD = 12.0
+ROC_BUY_THRESHOLD  = 18.0
+ROC_SELL_THRESHOLD = 18.0
 
 # Exit trigger. While in position, the trade is closed when ROC crosses back
 # BELOW ROC_EXIT_THRESHOLD (momentum has faded). 0.0 exits when ROC turns flat/
