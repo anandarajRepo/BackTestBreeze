@@ -18,6 +18,7 @@ future data leaks into the pre-market filters):
                                ROC crossing above +ROC_SELL_THRESHOLD → SELL.
             False (momentum) : ROC crossing above +ROC_BUY_THRESHOLD → BUY,
                                ROC crossing below -ROC_SELL_THRESHOLD → SELL.
+          ENTRY_SIDE restricts which of these are taken: "BUY", "SELL" or "BOTH".
        c. Collect signal candidates and rank them by momentum rank.
        d. Accept the first MAX_DAILY_TRADES unique stocks that signalled;
           ignore subsequent signals for stocks already traded that day.
@@ -139,6 +140,15 @@ ROC_PERIOD         = 3    # lookback candles for ROC: (close[i] - close[i-N]) / 
 #   False : momentum (old) — BUY on a rise to +ROC_BUY_THRESHOLD,
 #                            SELL on a fall to -ROC_SELL_THRESHOLD
 ENABLE_REVERSAL_ENTRY = True
+# Toggle for which side(s) to take entries on.
+#   "BOTH" : BUY and SELL entries
+#   "BUY"  : BUY entries only
+#   "SELL" : SELL entries only
+# A crossover on the disabled side is ignored and the scan carries on, so a
+# later crossover on the enabled side can still be taken that day.
+ENTRY_SIDE = "BOTH"   # "BUY" | "SELL" | "BOTH"
+if ENTRY_SIDE not in ("BUY", "SELL", "BOTH"):
+    raise ValueError(f"Unknown ENTRY_SIDE '{ENTRY_SIDE}'. Use 'BUY', 'SELL' or 'BOTH'.")
 # For Indices THRESHOLD = 1
 # For Stocks THRESHOLD = 3
 ROC_BUY_THRESHOLD  = 3   # BUY trigger %, keep positive (the flag sets the sign)
@@ -271,6 +281,7 @@ def _find_roc_signal(
     entry_cutoff: str = ENTRY_CUTOFF_TIME,
     entry_start: str = ENTRY_TIME,
     reversal: bool = ENABLE_REVERSAL_ENTRY,
+    entry_side: str = ENTRY_SIDE,
 ) -> Optional[ROCSignal]:
     """
     Scan the day's candles for the first ROC threshold crossover in the entry window.
@@ -281,6 +292,9 @@ def _find_roc_signal(
     reversal=False:
       BUY : ROC[i-1] <= +buy_threshold  and ROC[i] > +buy_threshold
       SELL: ROC[i-1] >= -sell_threshold and ROC[i] < -sell_threshold
+
+    *entry_side* ("BUY", "SELL" or "BOTH") limits which direction is returned;
+    crossovers on the other side are skipped.
 
     Entries are only taken from *entry_start* to *entry_cutoff* (HH:MM, both
     inclusive). Earlier crossovers are skipped; later ones are ignored so every
@@ -307,6 +321,9 @@ def _find_roc_signal(
         else:
             is_buy  = prev <= buy_threshold < curr
             is_sell = prev >= -sell_threshold > curr
+
+        is_buy  = is_buy and entry_side in ("BUY", "BOTH")
+        is_sell = is_sell and entry_side in ("SELL", "BOTH")
 
         if is_buy:
             direction = ROCSignalDirection.BUY
@@ -770,7 +787,7 @@ def print_final_report(results: list[PortfolioTradeResult]) -> None:
     else:
         mode, buy_rule, sell_rule = ("momentum", f"> +{ROC_BUY_THRESHOLD}%",
                                      f"< -{ROC_SELL_THRESHOLD}%")
-    print(f"  Entry mode: {mode}")
+    print(f"  Entry mode: {mode}  |  Entry side: {ENTRY_SIDE}")
     print(f"  ROC period: {ROC_PERIOD} candles  |  Buy {buy_rule}  |  Sell {sell_rule}")
     rr_label = f"1:{RISK_REWARD_RATIO}" if ENABLE_RISK_REWARD else "off"
     print(f"  SL: {STOP_LOSS_PCT}%  |  RR: {rr_label}  |  "
