@@ -23,6 +23,15 @@ Exit rules:
   - Trailing stop-loss (optional, percentage-based)
   - Break-even stop: once price moves `breakeven_trigger_pct` percent above
     entry, the stop-loss is moved up to the entry price (optional)
+  - Partial profit booking (optional): replaces the trailing and break-even
+    rules above with:
+      1. Initial stop `stop_loss_pct` percent below entry on the full position.
+      2. At +`partial_book_trigger_pct` percent, book `partial_book_fraction`
+         of the position and move the stop on the remainder to entry.
+      3. Trail the remainder `trailing_stop_pct` percent off the peak, never
+         below entry.
+    Stops and the partial trigger are checked against the candle low / high
+    (stop first) and fill at the level. ROC reversal and square-off still apply.
   - Square-off at 15:20 IST
   - Max 5 trades per day per symbol
   - No new entries before 9:30 or after 14:45
@@ -108,7 +117,7 @@ def compute_roc(candles: list[dict], period: int = 14) -> pd.DataFrame:
     """
     Compute the Rate of Change (ROC %) from a list of OHLC dicts.
 
-    Returns a DataFrame with columns: datetime, roc, close, volume and vol_avg
+    Returns a DataFrame with columns: datetime, roc, high, low, close, volume and vol_avg
     (rolling average volume over `period` bars). The first `period` bars have a
     NaN ROC (warm-up) since no prior reference close is available.
     """
@@ -134,10 +143,35 @@ def compute_roc(candles: list[dict], period: int = 14) -> pd.DataFrame:
 
     result = df[["datetime"]].copy()
     result["roc"]     = roc.round(4)
+    result["high"]    = df["high"]
+    result["low"]     = df["low"]
     result["close"]   = df["close"]
     result["volume"]  = df["volume"]
     result["vol_avg"] = vol_avg
     return result
+
+
+def _trade_pnl(
+    entry: float,
+    exit_price: float,
+    quantity: int,
+    partial_price: float | None,
+    partial_qty: int,
+) -> float:
+    """PnL of a long trade, including the booked partial if there was one."""
+    if partial_price is None:
+        return round(quantity * (exit_price - entry), 2)
+    return round(
+        partial_qty * (partial_price - entry)
+        + (quantity - partial_qty) * (exit_price - entry),
+        2,
+    )
+
+
+def _partial_label(trade: ROCTradeResult) -> str:
+    if not trade.partial_quantity:
+        return ""
+    return f"{trade.partial_quantity}@{trade.partial_exit_price:.2f}"
 
 
 def _compute_metrics(symbol: str, trades: list[ROCTradeResult]) -> SymbolMetrics:
@@ -205,6 +239,10 @@ class ROCOptionStrategy:
         breakeven_enabled: bool = False,
         breakeven_trigger_pct: float = 5.0,
         option_side: str = "BOTH",
+        partial_booking_enabled: bool = False,
+        partial_book_trigger_pct: float = 1.0,
+        partial_book_fraction: float = 0.5,
+        stop_loss_pct: float = 5.0,
     ):
         self.nifty_service    = nifty_service
         self.capital          = capital
@@ -249,6 +287,14 @@ class ROCOptionStrategy:
         # the trade can no longer turn into a loss (locks in break-even).
         self.breakeven_enabled      = breakeven_enabled
         self.breakeven_trigger_pct  = breakeven_trigger_pct
+        # Partial profit booking. When enabled, `stop_loss_pct` protects the full
+        # position until `partial_book_trigger_pct` is reached; then
+        # `partial_book_fraction` is booked, the stop moves to entry and the
+        # remainder trails by `trailing_stop_pct` (if the trailing stop is on).
+        self.partial_booking_enabled  = partial_booking_enabled
+        self.partial_book_trigger_pct = partial_book_trigger_pct
+        self.partial_book_fraction    = partial_book_fraction
+        self.stop_loss_pct            = stop_loss_pct
         # Which option leg(s) to trade: "CE" tests only calls, "PE" only puts,
         # and "BOTH" (default) trades both legs. Used to restrict the backtest
         # to a single side.
@@ -290,6 +336,11 @@ class ROCOptionStrategy:
         peak_price    = 0.0   # highest price seen since entry (for trailing stop)
         breakeven_stop = 0.0
         moved_to_breakeven = False
+        # Partial booking state
+        stop_price    = 0.0
+        partial_price = 0.0    # trigger level
+        partial_qty   = 0      # quantity to book at the trigger
+        partial_fill: float | None = None   # set once the partial is booked
 
         prev_roc = None
 
@@ -310,53 +361,98 @@ class ROCOptionStrategy:
             # ── Exit logic (checked every bar while in position) ──────────
             if in_position:
                 exit_reason = None
-
-                # Update the running peak price (used by the trailing stop).
-                if price > peak_price:
-                    peak_price = price
-
-                # Break-even: once price moves the trigger above entry, ratchet
-                # the stop-loss up to the entry price.
-                if (
-                    self.breakeven_enabled
-                    and not moved_to_breakeven
-                    and price >= entry_price * (1 + self.breakeven_trigger_pct / 100.0)
-                ):
-                    breakeven_stop = entry_price
-                    moved_to_breakeven = True
-
-                # Square-off at 15:20
-                if t >= _SQUARE_OFF:
-                    exit_reason = "SQUARE_OFF"
-
-                # Break-even stop: once armed, exit if price falls back to the
-                # entry price.
-                elif moved_to_breakeven and price <= breakeven_stop:
-                    exit_reason = "BREAKEVEN"
-
-                # Trailing stop-loss: exit if price falls `trailing_stop_pct`
-                # percent below the highest price reached since entry.
-                elif (
-                    self.trailing_stop_enabled
-                    and self.trailing_stop_pct > 0
-                    and peak_price > 0
-                    and price <= peak_price * (1 - self.trailing_stop_pct / 100.0)
-                ):
-                    exit_reason = "TRAILING_STOP"
+                exit_price  = price
 
                 # ROC reversal: momentum has faded — ROC crosses back below the
                 # exit threshold.
-                elif (
+                roc_reversal = (
                     prev_roc is not None
                     and prev_roc >= self.roc_exit_threshold
                     and roc < self.roc_exit_threshold
-                ):
-                    exit_reason = "ROC_REVERSAL"
+                )
+
+                if self.partial_booking_enabled:
+                    # Square-off at 15:20
+                    if t >= _SQUARE_OFF:
+                        exit_reason = "SQUARE_OFF"
+
+                    # Stop is checked before the profit trigger (conservative
+                    # intra-candle ordering).
+                    elif row["low"] <= stop_price:
+                        exit_price = stop_price
+                        if partial_fill is None:
+                            exit_reason = "STOP_LOSS"
+                        elif stop_price <= entry_price:
+                            exit_reason = "BREAKEVEN"
+                        else:
+                            exit_reason = "TRAILING_STOP"
+
+                    else:
+                        # Book the partial and move the stop to entry.
+                        if (
+                            partial_fill is None
+                            and partial_qty > 0
+                            and row["high"] >= partial_price
+                        ):
+                            partial_fill = partial_price
+                            stop_price   = entry_price
+                            peak_price   = partial_price
+
+                        # Trail the remainder; the stop only ratchets up.
+                        if (
+                            partial_fill is not None
+                            and self.trailing_stop_enabled
+                            and self.trailing_stop_pct > 0
+                        ):
+                            peak_price = max(peak_price, row["high"])
+                            trail      = peak_price * (1 - self.trailing_stop_pct / 100.0)
+                            stop_price = max(stop_price, round(trail, 2))
+
+                        if roc_reversal:
+                            exit_reason = "ROC_REVERSAL"
+
+                else:
+                    # Update the running peak price (used by the trailing stop).
+                    if price > peak_price:
+                        peak_price = price
+
+                    # Break-even: once price moves the trigger above entry,
+                    # ratchet the stop-loss up to the entry price.
+                    if (
+                        self.breakeven_enabled
+                        and not moved_to_breakeven
+                        and price >= entry_price * (1 + self.breakeven_trigger_pct / 100.0)
+                    ):
+                        breakeven_stop = entry_price
+                        moved_to_breakeven = True
+
+                    # Square-off at 15:20
+                    if t >= _SQUARE_OFF:
+                        exit_reason = "SQUARE_OFF"
+
+                    # Break-even stop: once armed, exit if price falls back to
+                    # the entry price.
+                    elif moved_to_breakeven and price <= breakeven_stop:
+                        exit_reason = "BREAKEVEN"
+
+                    # Trailing stop-loss: exit if price falls `trailing_stop_pct`
+                    # percent below the highest price reached since entry.
+                    elif (
+                        self.trailing_stop_enabled
+                        and self.trailing_stop_pct > 0
+                        and peak_price > 0
+                        and price <= peak_price * (1 - self.trailing_stop_pct / 100.0)
+                    ):
+                        exit_reason = "TRAILING_STOP"
+
+                    elif roc_reversal:
+                        exit_reason = "ROC_REVERSAL"
 
                 if exit_reason:
-                    exit_price = price
                     duration   = int((dt - entry_row["datetime"]).total_seconds() / 60)
-                    pnl        = round(shares * (exit_price - entry_price), 2)
+                    pnl        = _trade_pnl(
+                        entry_price, exit_price, shares, partial_fill, partial_qty
+                    )
 
                     trades.append(ROCTradeResult(
                         symbol=symbol_label,
@@ -373,6 +469,8 @@ class ROCOptionStrategy:
                         roc_at_entry=entry_row["roc"],
                         roc_at_exit=roc,
                         duration_minutes=duration,
+                        partial_exit_price=partial_fill,
+                        partial_quantity=partial_qty if partial_fill is not None else 0,
                     ))
 
                     in_position = False
@@ -410,6 +508,15 @@ class ROCOptionStrategy:
                     peak_price            = entry_price
                     breakeven_stop        = 0.0
                     moved_to_breakeven    = False
+                    stop_price    = round(entry_price * (1 - self.stop_loss_pct / 100.0), 2)
+                    partial_price = round(
+                        entry_price * (1 + self.partial_book_trigger_pct / 100.0), 2
+                    )
+                    partial_qty   = (
+                        int(shares * self.partial_book_fraction)
+                        if self.partial_booking_enabled and shares >= 2 else 0
+                    )
+                    partial_fill  = None
                     daily_trade_count[today] += 1
 
             prev_roc = roc
@@ -420,7 +527,9 @@ class ROCOptionStrategy:
             price = last["close"]
             dt    = last["datetime"]
             duration = int((dt - entry_row["datetime"]).total_seconds() / 60)
-            pnl      = round(shares * (price - entry_price), 2)
+            pnl      = _trade_pnl(
+                entry_price, price, shares, partial_fill, partial_qty
+            )
 
             trades.append(ROCTradeResult(
                 symbol=symbol_label,
@@ -437,6 +546,8 @@ class ROCOptionStrategy:
                 roc_at_entry=entry_row["roc"],
                 roc_at_exit=last["roc"],
                 duration_minutes=duration,
+                partial_exit_price=partial_fill,
+                partial_quantity=partial_qty if partial_fill is not None else 0,
             ))
 
         return trades
@@ -491,6 +602,7 @@ class ROCOptionStrategy:
                 f"  entry {t.entry_price:.2f}  exit {t.exit_price:.2f}"
                 f"  qty {t.shares}  pnl {pnl_sign}{t.pnl:.2f}"
                 f"  ({t.exit_reason})"
+                f"{'  partial ' + _partial_label(t) if t.partial_quantity else ''}"
             )
 
     # ── Weekly expiry orchestration ───────────────────────────────────────────
@@ -740,7 +852,7 @@ class ROCOptionStrategy:
                 f"  {'Symbol':<22} {'Entry':>19} {'Exit':>19}"
                 f" {'Entry₹':>8} {'Exit₹':>8} {'Qty':>5}"
                 f" {'PnL':>10} {'Reason':<14}"
-                f" {'ROC@in':>8} {'ROC@out':>8}"
+                f" {'ROC@in':>8} {'ROC@out':>8} {'Partial':>12}"
             )
             print(header)
             print(f"  {sep}")
@@ -758,6 +870,7 @@ class ROCOptionStrategy:
                     f" {t.exit_reason:<14}"
                     f" {t.roc_at_entry:>8.2f}"
                     f" {t.roc_at_exit:>8.2f}"
+                    f" {_partial_label(t):>12}"
                 )
 
         # Per-symbol metrics

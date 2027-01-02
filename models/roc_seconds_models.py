@@ -14,10 +14,12 @@ class ROCTradeResult:
     exit_price: float
     shares: int
     pnl: float
-    exit_reason: str          # "ROC_REVERSAL" | "TRAILING_STOP" | "BREAKEVEN" | "SQUARE_OFF"
+    exit_reason: str          # "ROC_REVERSAL" | "TRAILING_STOP" | "BREAKEVEN" | "STOP_LOSS" | "SQUARE_OFF"
     roc_at_entry: float
     roc_at_exit: float
     duration_minutes: int
+    partial_exit_price: float | None = None   # price at which the partial was booked
+    partial_quantity: int = 0                 # quantity booked at the partial
 
 
 @dataclass

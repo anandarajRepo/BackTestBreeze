@@ -18,6 +18,8 @@ Exit:
   - ROC reversal (ROC crosses back below ROC_EXIT_THRESHOLD)
   - Trailing stop-loss (optional, percentage-based; see TRAILING_STOP_* config)
   - Break-even stop (optional; see BREAKEVEN_* config)
+  - Partial profit booking, then breakeven + trailing stop on the remainder
+    (optional; see PARTIAL_BOOK_* config)
   - Square-off at 15:20 IST
   - No new entries before 9:30 or after 14:45
   - Max 5 trades per day per symbol
@@ -88,19 +90,29 @@ ROC_EXIT_THRESHOLD = 1.0
 # an above-average ("good") volume surge. Set to 0 to disable the volume filter.
 VOLUME_FACTOR     = 3.0
 
-# Trailing stop-loss. When TRAILING_STOP_ENABLED is True, the position is
-# closed if the option price falls TRAILING_STOP_PCT percent below the highest
-# price reached since entry (the stop ratchets up with the peak, never down).
-# TRAILING_STOP_PCT is expressed as a percentage, e.g. 20.0 = 20%.
-# Set TRAILING_STOP_ENABLED to False to disable the trailing stop entirely.
-TRAILING_STOP_ENABLED = True
-TRAILING_STOP_PCT     = 5.0
+# ── Partial Profit Booking / Trailing Stop ────────────────────────────────────
 
-# Break-even stop. When enabled, once the option price moves
-# BREAKEVEN_TRIGGER_PCT percent above entry, the stop-loss is moved up to the
-# entry price so the remaining position can no longer turn into a loss.
-BREAKEVEN_ENABLED     = True
-BREAKEVEN_TRIGGER_PCT = 5.0
+ENABLE_PARTIAL_BOOKING   = True
+PARTIAL_BOOK_TRIGGER_PCT = 1.0   # book partial once price moves 1% in favour of entry
+PARTIAL_BOOK_FRACTION    = 0.5   # book 50% of the position at the trigger
+TRAILING_STOP_PCT        = 1.0   # trail the remaining 50% by this % off the peak
+# After the partial is booked the stop on the remaining position is moved to the
+# entry price (breakeven), so a full retrace can no longer turn the trade red.
+
+# Initial stop-loss on the full position, used until the partial is booked.
+# Only applies when ENABLE_PARTIAL_BOOKING is True.
+STOP_LOSS_PCT            = 5.0
+
+# Trailing stop switch. With partial booking on, it controls the trail on the
+# remaining position. With it off, the stop trails TRAILING_STOP_PCT percent
+# below the highest price reached since entry, on the full position.
+TRAILING_STOP_ENABLED    = True
+
+# Break-even stop (only when ENABLE_PARTIAL_BOOKING is False). Once the option
+# price moves BREAKEVEN_TRIGGER_PCT percent above entry, the stop-loss is moved
+# up to the entry price.
+BREAKEVEN_ENABLED        = True
+BREAKEVEN_TRIGGER_PCT    = 5.0
 
 # Always fetch raw 1-second bars from Breeze; resampling is done locally.
 INTERVAL          = "1second"
@@ -175,6 +187,10 @@ if __name__ == "__main__":
         breakeven_enabled=BREAKEVEN_ENABLED,
         breakeven_trigger_pct=BREAKEVEN_TRIGGER_PCT,
         option_side=OPTION_SIDE,
+        partial_booking_enabled=ENABLE_PARTIAL_BOOKING,
+        partial_book_trigger_pct=PARTIAL_BOOK_TRIGGER_PCT,
+        partial_book_fraction=PARTIAL_BOOK_FRACTION,
+        stop_loss_pct=STOP_LOSS_PCT,
     )
 
     expiry_results = strategy.run_weekly_backtest()
