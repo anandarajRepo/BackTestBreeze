@@ -810,6 +810,21 @@ def print_final_report(results: list[PortfolioTradeResult]) -> None:
     ret_sign      = "+" if overall_ret >= 0 else ""
     print(f"  Capital deployed (sum of trades): Rs.{total_capital:,.2f}")
     print(f"  Overall return on deployed capital: {ret_sign}{overall_ret:.2f}%")
+
+    # BUY vs SELL breakdown — a call is profitable only if its PnL is above zero
+    print(f"\n  {'Call':<14} {'Trades':>6} {'Profit':>6} {'Loss':>6} "
+          f"{'Win%':>5} {'Total PnL':>10} {'Avg PnL':>8}")
+    print(f"  {'-'*61}")
+    for direction in (ROCSignalDirection.BUY, ROCSignalDirection.SELL):
+        dp = [r.pnl for r in results if r.direction == direction]
+        dw = sum(1 for p in dp if p > 0)
+        dt_total = round(sum(dp), 2)
+        dwr = round(dw / len(dp) * 100, 1) if dp else 0.0
+        davg = round(dt_total / len(dp), 2) if dp else 0.0
+        print(
+            f"  {direction.name:<14} {len(dp):>6} {dw:>6} {len(dp) - dw:>6} "
+            f"{dwr:>5.1f} {dt_total:>+10.2f} {davg:>+8.2f}"
+        )
     print(f"\n{'='*72}\n")
 
 
