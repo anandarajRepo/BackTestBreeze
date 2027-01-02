@@ -10,11 +10,16 @@ a fixed lookback window:
 Both legs (CE and PE) are traded on their OWN price momentum — a rising ROC
 means the option premium is accelerating upward.
 
-Entry:
-  CE / PE — buy when ROC crosses ABOVE ROC_BUY_THRESHOLD and volume is good
-            ("good volume" = entry bar volume >= VOLUME_FACTOR × rolling-avg volume)
+Entry (volume must be good: entry bar volume >= VOLUME_FACTOR × rolling-avg
+volume). Direction depends on ENABLE_REVERSAL_ENTRY:
+  True  (reversal) : ROC crossing below -ROC_BUY_THRESHOLD → BUY,
+                     ROC crossing above +ROC_SELL_THRESHOLD → SELL.
+  False (momentum) : ROC crossing above +ROC_BUY_THRESHOLD → BUY,
+                     ROC crossing below -ROC_SELL_THRESHOLD → SELL.
+ENTRY_SIDE restricts which of these are taken: "BUY", "SELL" or "BOTH".
+A SELL shorts the option and its exits are mirrored.
 
-Exit:
+Exit (described for a BUY):
   - ROC reversal (optional; ROC crosses back below ROC_EXIT_THRESHOLD)
   - Trailing stop-loss (optional, percentage-based; see TRAILING_STOP_* config)
   - Break-even stop (optional; see BREAKEVEN_* config)
@@ -73,10 +78,26 @@ ROC_PERIOD        = 12              # lookback period (in bars) for ROC calculat
 #   "BOTH" → test both legs (default)
 OPTION_SIDE       = "PE"
 
-# Entry trigger. A momentum entry fires when ROC crosses ABOVE
-# ROC_BUY_THRESHOLD (the option's price is that many percent above where it was
-# ROC_PERIOD bars ago). Raise it to demand stronger momentum before entering.
-ROC_BUY_THRESHOLD = 3.0
+# Master toggle for the entry direction.
+#   True  : reversal — BUY on a fall to -ROC_BUY_THRESHOLD,
+#                      SELL on a rise to +ROC_SELL_THRESHOLD
+#   False : momentum — BUY on a rise to +ROC_BUY_THRESHOLD,
+#                      SELL on a fall to -ROC_SELL_THRESHOLD
+ENABLE_REVERSAL_ENTRY = True
+# Toggle for which side(s) to take entries on.
+#   "BOTH" : BUY and SELL entries
+#   "BUY"  : BUY entries only
+#   "SELL" : SELL entries only
+# A crossover on the disabled side is ignored and the scan carries on, so a
+# later crossover on the enabled side can still be taken that day.
+ENTRY_SIDE = "BOTH"   # "BUY" | "SELL" | "BOTH"
+if ENTRY_SIDE not in ("BUY", "SELL", "BOTH"):
+    raise ValueError(f"Unknown ENTRY_SIDE '{ENTRY_SIDE}'. Use 'BUY', 'SELL' or 'BOTH'.")
+
+# Entry triggers: the ROC percentage (price change over ROC_PERIOD bars) that
+# has to be crossed. Raise them to demand a stronger move before entering.
+ROC_BUY_THRESHOLD  = 3.0
+ROC_SELL_THRESHOLD = 3.0
 
 # Exit trigger. While in position, the trade is closed when ROC crosses back
 # BELOW ROC_EXIT_THRESHOLD (momentum has faded). 0.0 exits when ROC turns flat/
@@ -175,6 +196,9 @@ if __name__ == "__main__":
         capital=CAPITAL,
         roc_period=ROC_PERIOD,
         roc_buy_threshold=ROC_BUY_THRESHOLD,
+        roc_sell_threshold=ROC_SELL_THRESHOLD,
+        reversal_entry=ENABLE_REVERSAL_ENTRY,
+        entry_side=ENTRY_SIDE,
         roc_exit_threshold=ROC_EXIT_THRESHOLD,
         roc_exit_enabled=ROC_EXIT_ENABLED,
         volume_factor=VOLUME_FACTOR,

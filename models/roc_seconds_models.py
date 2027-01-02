@@ -20,6 +20,7 @@ class ROCTradeResult:
     duration_minutes: int
     partial_exit_price: float | None = None   # price at which the partial was booked
     partial_quantity: int = 0                 # quantity booked at the partial
+    direction: str = "BUY"                    # "BUY" (long) or "SELL" (short)
 
 
 @dataclass
